@@ -1,0 +1,3824 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>我的世界马里奥</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            background: #87CEEB;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            font-family: 'Courier New', monospace;
+        }
+        #gameContainer {
+            position: relative;
+            border: 4px solid #333;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+        }
+        #gameCanvas {
+            display: block;
+            background: #87CEEB;
+            cursor: none;
+        }
+    </style>
+</head>
+<body>
+    <div>
+        <div id="gameContainer">
+            <canvas id="gameCanvas" width="960" height="640"></canvas>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // ===== 音效系统（Web Audio API，无需外部文件）=====
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+        function playSound(type) {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const now = audioCtx.currentTime;
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            switch (type) {
+                case 'jump':
+                    osc.type = 'square';
+                    osc.frequency.setValueAtTime(300, now);
+                    osc.frequency.exponentialRampToValueAtTime(600, now + 0.12);
+                    gain.gain.setValueAtTime(0.18, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+                    osc.start(now); osc.stop(now + 0.18);
+                    break;
+                case 'coin':
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(880, now);
+                    osc.frequency.setValueAtTime(1320, now + 0.06);
+                    gain.gain.setValueAtTime(0.22, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+                    osc.start(now); osc.stop(now + 0.2);
+                    break;
+                case 'attack':
+                    osc.type = 'sawtooth';
+                    osc.frequency.setValueAtTime(200, now);
+                    osc.frequency.exponentialRampToValueAtTime(80, now + 0.1);
+                    gain.gain.setValueAtTime(0.15, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+                    osc.start(now); osc.stop(now + 0.12);
+                    break;
+                case 'enemy':
+                    osc.type = 'square';
+                    osc.frequency.setValueAtTime(150, now);
+                    osc.frequency.exponentialRampToValueAtTime(50, now + 0.2);
+                    gain.gain.setValueAtTime(0.2, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+                    osc.start(now); osc.stop(now + 0.22);
+                    break;
+                case 'chest': {
+                    // 宝箱开启：上升音阶
+                    const notes = [523, 659, 784, 1047];
+                    notes.forEach((freq, i) => {
+                        const o2 = audioCtx.createOscillator();
+                        const g2 = audioCtx.createGain();
+                        o2.connect(g2); g2.connect(audioCtx.destination);
+                        o2.type = 'sine';
+                        o2.frequency.value = freq;
+                        g2.gain.setValueAtTime(0.2, now + i * 0.1);
+                        g2.gain.exponentialRampToValueAtTime(0.001, now + i * 0.1 + 0.18);
+                        o2.start(now + i * 0.1); o2.stop(now + i * 0.1 + 0.2);
+                    });
+                    return;
+                }
+                case 'win': {
+                    // 通关：欢快上升
+                    const winNotes = [523, 659, 784, 659, 784, 1047];
+                    winNotes.forEach((freq, i) => {
+                        const o2 = audioCtx.createOscillator();
+                        const g2 = audioCtx.createGain();
+                        o2.connect(g2); g2.connect(audioCtx.destination);
+                        o2.type = 'square';
+                        o2.frequency.value = freq;
+                        g2.gain.setValueAtTime(0.15, now + i * 0.1);
+                        g2.gain.exponentialRampToValueAtTime(0.001, now + i * 0.1 + 0.12);
+                        o2.start(now + i * 0.1); o2.stop(now + i * 0.1 + 0.15);
+                    });
+                    return;
+                }
+                case 'die':
+                    osc.type = 'sawtooth';
+                    osc.frequency.setValueAtTime(400, now);
+                    osc.frequency.exponentialRampToValueAtTime(80, now + 0.5);
+                    gain.gain.setValueAtTime(0.2, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+                    osc.start(now); osc.stop(now + 0.5);
+                    break;
+                case 'tnt':
+                    osc.type = 'sawtooth';
+                    osc.frequency.setValueAtTime(120, now);
+                    osc.frequency.exponentialRampToValueAtTime(40, now + 0.35);
+                    gain.gain.setValueAtTime(0.3, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+                    osc.start(now); osc.stop(now + 0.4);
+                    break;
+                default:
+                    return;
+            }
+        }
+
+        // 游戏常量
+        const TILE_SIZE = 32;
+        const GRAVITY = 0.48; // 进一步减小重力
+        const JUMP_FORCE = -14.5; // 更大的跳跃力，能跳5格高
+        const MOVE_SPEED = 5;
+        
+        // 游戏状态
+        let score = 0;
+        let lives = 3;
+        let gameRunning = true;
+        let currentLevel = 0;
+        let transitionTimer = 0;
+        let inTransition = false;
+        let notification = { text: '', timer: 0, maxTimer: 0 };
+        
+        // 关卡配置
+        const LEVELS = [
+            { // 第1关 - 草原教学关
+                name: '草原平原',
+                mapWidth: 150,
+                mapHeight: 25,
+                groundLevel: 16,
+                terrainType: 'plains',
+                hasBoss: false,
+                enemies: [400, 900, 1500, 2400, 3500],
+                arrowPacks: [{x:15, y:11}, {x:55, y:5}],
+                endFlagX: 4300,
+                endFlagY: 10
+            },
+            { // 第2关 - 地下矿洞
+                name: '地下矿洞',
+                mapWidth: 160,
+                mapHeight: 25,
+                groundLevel: 18,
+                terrainType: 'cave',
+                hasBoss: false,
+                enemies: [350, 800, 1300, 2000, 2800, 3600],
+                arrowPacks: [{x:20, y:13}, {x:60, y:7}, {x:100, y:10}],
+                endFlagX: 4700,
+                endFlagY: 12
+            },
+            { // 第3关 - 地狱堡垒
+                name: '地狱堡垒',
+                mapWidth: 170,
+                mapHeight: 25,
+                groundLevel: 19,
+                terrainType: 'nether',
+                hasBoss: false,
+                enemies: [300, 700, 1200, 1800, 2500, 3200, 4000],
+                arrowPacks: [{x:25, y:14}, {x:50, y:6}, {x:75, y:9}, {x:110, y:12}],
+                endFlagX: 4900,
+                endFlagY: 13
+            },
+            { // 第4关 - 末地 - BOSS关
+                name: '末地',
+                mapWidth: 180,
+                mapHeight: 25,
+                groundLevel: 16,
+                terrainType: 'end',
+                hasBoss: true,
+                enemies: [500, 1100, 1900, 2800, 3700],
+                arrowPacks: [{x:30, y:11}, {x:65, y:7}, {x:95, y:10}, {x:130, y:12}],
+                endFlagX: 5100,
+                endFlagY: 10
+            }
+        ];
+        
+        // 相机
+        let camera = { x: 0, y: 0 };
+        
+        // 玩家
+        const player = {
+            x: 100,
+            y: 16 * TILE_SIZE - 32, // 确保出生在地面上
+            width: 28,
+            height: 32,
+            vx: 0,
+            vy: 0,
+            onGround: false,
+            facing: 1,
+            invincible: 0,
+            attacking: false,
+            attackCooldown: 0,
+            attackFrame: 0,
+            currentWeapon: 0, // 0=镐, 1=弓
+            weapons: ['pickaxe', 'bow'], // 已解锁的武器
+            arrows: 15, // 箭矢数量
+            hasShield: false, // 护盾（免死一次）
+            speedBoost: 0, // 速度提升剩余帧数
+            attackBoost: 0, // 攻击提升剩余帧数
+            hasDiamondPickaxe: false, // 钻石镐
+            tntCount: 0, // TNT数量（0~5）
+            crossbowCharge: 0 // 弩蓄力帧数
+        };
+        
+        // 宝石货币（独立于分数，用于商店消费）
+        let gems = 0;
+        
+        // 商店状态
+        let shopOpen = false;
+        let shopSelected = 0;
+        let shopMessage = '';
+        let shopMessageTimer = 0;
+        const SHOP_ITEMS = [
+            { name: '❤️ 生命 +1', desc: '额外一条命', cost: 5, action: () => { lives++; } },
+            { name: '🏹 箭矢 x10', desc: '补充箭矢', cost: 3, action: () => { player.arrows += 10; } },
+            { name: '💎 钻石镐', desc: '近战伤害×2', cost: 10, action: () => { player.hasDiamondPickaxe = true; } },
+            { name: '🛡️ 护盾', desc: '免死一次', cost: 8, action: () => { player.hasShield = true; } },
+            { name: '⚡ 速度药水', desc: '30秒加速', cost: 6, action: () => { player.speedBoost = 1800; } },
+            { name: '🗡️ 力量药水', desc: '30秒攻击翻倍', cost: 7, action: () => { player.attackBoost = 1800; } },
+            { name: '🪓 斧', desc: '高伤害近战', cost: 12, action: () => { pickupWeapon('axe'); } }
+        ];
+        
+        // Boss变量
+        let boss = null;
+        
+        // 敌人数组
+        let enemies = [];
+        
+        // 箭矢数组
+        let arrows = [];
+        // 怪物投射物数组
+        let skeletonArrows = [];
+        let blazeFireballs = [];
+        let witchPotions = [];
+        
+        // 粒子系统
+        let particles = [];
+        
+        // 箭矢类
+        class Arrow {
+            constructor(x, y, direction) {
+                this.x = x;
+                this.y = y;
+                this.vx = direction * 12; // 箭矢速度
+                this.vy = -2;
+                this.width = 20;
+                this.height = 4;
+                this.life = 120; // 箭矢存活时间
+                this.gravity = 0.15;
+            }
+            
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vy += this.gravity;
+                this.life--;
+                
+                // 检测碰撞敌人
+                for (let enemy of enemies) {
+                    if (!enemy.isExploding) {
+                        const dx = this.x - (enemy.x + enemy.width/2);
+                        const dy = this.y - (enemy.y + enemy.height/2);
+                        if (Math.abs(dx) < 25 && Math.abs(dy) < 25) {
+                            enemy.explode();
+                            score += 200;
+                            
+                            this.life = 0;
+                            break;
+                        }
+                    }
+                }
+                
+                // 箭矢攻击Boss
+                if (boss && !boss.dead && this.life > 0) {
+                    const dx = this.x - (boss.x + boss.width/2);
+                    const dy = this.y - (boss.y + boss.height/2);
+                    if (Math.abs(dx) < 30 && Math.abs(dy) < 30) {
+                        boss.takeDamage(this.damage || 1);
+                        this.life = 0;
+                    }
+                }
+                
+                return this.life > 0;
+            }
+            
+            draw() {
+                const px = this.x - camera.x;
+                const py = this.y;
+                
+                ctx.save();
+                // 根据速度方向旋转
+                const angle = Math.atan2(this.vy, this.vx);
+                ctx.translate(px, py);
+                ctx.rotate(angle);
+                
+                // 箭杆 - 木头
+                ctx.fillStyle = '#A0522D';
+                ctx.fillRect(-10, -2, 18, 3);
+                
+                // 箭头 - 燧石
+                ctx.fillStyle = '#808080';
+                ctx.beginPath();
+                ctx.moveTo(8, 0);
+                ctx.lineTo(14, 3.5);
+                ctx.lineTo(8, 7);
+                ctx.closePath();
+                ctx.fill();
+                
+                // 箭羽
+                ctx.fillStyle = '#FF6B6B';
+                ctx.fillRect(-12, 0, 4, 7);
+                
+                ctx.restore();
+            }
+        }
+        
+        // Boss - 末影龙
+        class EnderDragon {
+            constructor() {
+                this.x = 600;  // 出现在玩家前方，给玩家反应时间
+                this.y = 80;
+                this.width = 80;
+                this.height = 60;
+                this.vx = 3;
+                this.vy = 0;
+                this.maxHp = 50;
+                this.hp = 50;
+                this.phase = 0; // 0=飞行, 1=俯冲, 2=狂暴
+                this.attackTimer = 0;
+                this.diveTimer = 0;
+                this.dead = false;
+                this.deathTimer = 0;
+                this.particles = [];
+            }
+            
+            update() {
+                if (this.dead) {
+                    this.deathTimer++;
+                    // 死亡粒子效果
+                    for (let i = 0; i < 3; i++) {
+                        this.particles.push({
+                            x: this.x + Math.random() * 80,
+                            y: this.y + Math.random() * 60,
+                            vx: (Math.random() - 0.5) * 4,
+                            vy: (Math.random() - 0.5) * 4 - 2,
+                            life: 30,
+                            color: ['#7B2D8E', '#FFD700', '#50E3FF'][Math.floor(Math.random() * 3)]
+                        });
+                    }
+                    this.particles = this.particles.filter(p => {
+                        p.life--;
+                        p.x += p.vx;
+                        p.y += p.vy;
+                        return p.life > 0;
+                    });
+                    return this.deathTimer > 120; // 2秒后完全消失
+                }
+                
+                this.attackTimer++;
+                const playerCenterX = player.x + player.width/2;
+                const playerCenterY = player.y + player.height/2;
+                const dx = playerCenterX - this.x;
+                const dy = playerCenterY - this.y;
+                const dist = Math.sqrt(dx*dx + dy*dy);
+                
+                // 阶段切换
+                if (this.hp < this.maxHp * 0.3) {
+                    this.phase = 2; // 狂暴
+                } else if (this.hp < this.maxHp * 0.6) {
+                    this.phase = 1; // 俯冲阶段
+                }
+                
+                if (this.phase === 0) {
+                    // 飞行阶段 - 在空中游走
+                    this.x += Math.sin(this.attackTimer * 0.02) * 3;
+                    this.y += Math.sin(this.attackTimer * 0.03) * 1.5;
+                    this.y = Math.max(50, Math.min(150, this.y));
+                    
+                    // 发射火球
+                    if (this.attackTimer % 80 === 0) {
+                        // 简单火球效果 - 末影龙吐息（粒子）
+                        for (let i = 0; i < 5; i++) {
+                            this.particles.push({
+                                x: this.x + 40,
+                                y: this.y + 30,
+                                vx: (Math.random() - 0.5) * 2 + (dx > 0 ? 3 : -3),
+                                vy: (Math.random() - 0.5) * 2 + 1,
+                                life: 20,
+                                color: '#9B30FF'
+                            });
+                        }
+                        // 火球造成范围伤害
+                        if (dist < 200) {
+                            // 警告玩家
+                        }
+                    }
+                } else if (this.phase === 1) {
+                    // 俯冲阶段
+                    if (this.diveTimer <= 0 && dist > 100) {
+                        this.diveTimer = 120;
+                    }
+                    
+                    if (this.diveTimer > 0) {
+                        this.diveTimer--;
+                        // 朝玩家俯冲
+                        const speed = 6;
+                        const angle = Math.atan2(dy, dx);
+                        this.x += Math.cos(angle) * speed;
+                        this.y += Math.sin(angle) * speed;
+                        
+                        // 俯冲尾迹
+                        if (this.diveTimer % 5 === 0) {
+                            this.particles.push({
+                                x: this.x + 20,
+                                y: this.y + 30,
+                                vx: -Math.cos(angle) * 2,
+                                vy: -Math.sin(angle) * 2,
+                                life: 15,
+                                color: '#FF4500'
+                            });
+                        }
+                        
+                        // 撞到玩家
+                        if (dist < 60 && player.invincible <= 0) {
+                            playerDie();
+                        }
+                        
+                        // 俯冲结束回到高空
+                        if (this.diveTimer === 0) {
+                            this.y = Math.max(this.y - 100, 50);
+                        }
+                    } else {
+                        // 缓慢上升
+                        this.y -= 1;
+                        this.y = Math.max(50, this.y);
+                    }
+                } else {
+                    // 狂暴阶段 - 快速攻击
+                    const speed = 5;
+                    const angle = Math.atan2(dy, dx);
+                    this.x += Math.cos(angle) * speed;
+                    this.y += Math.sin(angle) * speed;
+                    this.y = Math.max(30, Math.min(200, this.y));
+                    
+                    // 快速连续攻击
+                    if (this.attackTimer % 30 === 0) {
+                        for (let i = 0; i < 8; i++) {
+                            this.particles.push({
+                                x: this.x + 40,
+                                y: this.y + 30,
+                                vx: Math.cos(i * Math.PI / 4) * 4,
+                                vy: Math.sin(i * Math.PI / 4) * 4,
+                                life: 25,
+                                color: '#FF0000'
+                            });
+                        }
+                    }
+                }
+                
+                // 粒子更新
+                this.particles = this.particles.filter(p => {
+                    p.life--;
+                    p.x += p.vx;
+                    p.y += p.vy;
+                    return p.life > 0;
+                });
+                
+                return false;
+            }
+            
+            takeDamage(amount) {
+                this.hp -= amount;
+                if (this.hp <= 0) {
+                    this.hp = 0;
+                    this.dead = true;
+                    score += 1000;
+                    // 掉落弩箱
+                    weaponChests.push(new WeaponChest(this.x + this.width/2 - 10, this.y + this.height/2, 'crossbow'));
+                }
+            }
+            
+            draw() {
+                const px = this.x - camera.x;
+                const py = this.y;
+                
+                if (px < -200 || px > canvas.width + 200) return;
+                
+                // 粒子
+                this.particles.forEach(p => {
+                    ctx.fillStyle = p.color;
+                    ctx.globalAlpha = p.life / 30;
+                    ctx.fillRect(p.x - camera.x, p.y, 4, 4);
+                });
+                ctx.globalAlpha = 1;
+                
+                if (this.dead) {
+                    // 死亡效果
+                    ctx.fillStyle = `rgba(123, 45, 142, ${1 - this.deathTimer / 120})`;
+                    ctx.font = '24px monospace';
+                    ctx.fillText('💀', px + 20, py + 35);
+                    return;
+                }
+                
+                // 末影龙身体
+                const bodyWobble = Math.sin(this.attackTimer * 0.05) * 3;
+                
+                // 身体 - 紫色/黑色
+                ctx.fillStyle = this.phase === 2 ? '#8B0000' : '#2D1B4E';
+                ctx.beginPath();
+                ctx.ellipse(px + 40, py + 30 + bodyWobble, 40, 25, 0, 0, Math.PI * 2);
+                ctx.fill();
+                
+                // 翅膀
+                ctx.fillStyle = '#1A0A2E';
+                const wingFlap = Math.sin(this.attackTimer * 0.08) * 15;
+                // 左翼
+                ctx.beginPath();
+                ctx.moveTo(px + 15, py + 20);
+                ctx.lineTo(px - 20, py - 10 + wingFlap);
+                ctx.lineTo(px + 25, py + 20);
+                ctx.closePath();
+                ctx.fill();
+                // 右翼
+                ctx.beginPath();
+                ctx.moveTo(px + 65, py + 20);
+                ctx.lineTo(px + 100 + wingFlap, py - 10);
+                ctx.lineTo(px + 55, py + 20);
+                ctx.closePath();
+                ctx.fill();
+                
+                // 头
+                ctx.fillStyle = '#2D1B4E';
+                ctx.beginPath();
+                ctx.ellipse(px + 70, py + 25, 20, 15, 0, 0, Math.PI * 2);
+                ctx.fill();
+                
+                // 眼睛 - 紫红色
+                ctx.fillStyle = '#FF00FF';
+                ctx.beginPath();
+                ctx.arc(px + 75, py + 22, 5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#FFF';
+                ctx.beginPath();
+                ctx.arc(px + 77, py + 20, 2, 0, Math.PI * 2);
+                ctx.fill();
+                
+                // 龙尾
+                ctx.strokeStyle = '#2D1B4E';
+                ctx.lineWidth = 8;
+                ctx.beginPath();
+                ctx.moveTo(px + 5, py + 30);
+                ctx.lineTo(px - 25, py + 35 + Math.sin(this.attackTimer * 0.1) * 10);
+                ctx.stroke();
+                
+                // 血条
+                const barWidth = 120;
+                const barHeight = 10;
+                const barX = px + 40 - barWidth / 2;
+                const barY = py - 25;
+                
+                ctx.fillStyle = '#333';
+                ctx.fillRect(barX, barY, barWidth, barHeight);
+                const hpRatio = this.hp / this.maxHp;
+                const barColor = hpRatio > 0.3 ? '#00FF00' : hpRatio > 0.15 ? '#FFA500' : '#FF0000';
+                ctx.fillStyle = barColor;
+                ctx.fillRect(barX + 1, barY + 1, (barWidth - 2) * hpRatio, barHeight - 2);
+                ctx.strokeStyle = '#FFF';
+                ctx.lineWidth = 1;
+                ctx.strokeRect(barX, barY, barWidth, barHeight);
+            }
+        }
+        
+        // 苦力怕类
+        class Creeper {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.width = 28;
+                this.height = 36;
+                this.vx = 0;
+                this.vy = 0;
+                this.onGround = false;
+                this.facing = -1;
+                this.fuseTime = 0;
+                this.isExploding = false;
+                this.explosionRadius = 0;
+            }
+            
+            update() {
+                if (this.isExploding) {
+                    this.explosionRadius += 4;
+                    if (this.explosionRadius > 80) {
+                        // 爆炸完成，移除敌人
+                        return true;
+                    }
+                    return false;
+                }
+                
+                // AI: 朝向玩家移动
+                const dx = player.x - this.x;
+                const distance = Math.abs(dx);
+                
+                if (distance < 200 && distance > 30) {
+                    this.vx = dx > 0 ? 1.5 : -1.5;
+                    this.facing = dx > 0 ? 1 : -1;
+                } else if (distance <= 30) {
+                    // 开始爆炸倒计时
+                    this.fuseTime++;
+                    if (this.fuseTime > 150) {
+                        this.explode();
+                    }
+                } else {
+                    this.vx = 0;
+                }
+                
+                // 随机跳跃
+                if (this.onGround && Math.random() < 0.02) {
+                    this.vy = -8;
+                    this.onGround = false;
+                }
+                
+                // 应用重力
+                this.vy += GRAVITY * 0.8;
+                if (this.vy > 15) this.vy = 15;
+                
+                // 移动
+                this.x += this.vx;
+                this.y += this.vy;
+                
+                // 地面碰撞检测
+                const tileX = Math.floor((this.x + this.width / 2) / TILE_SIZE);
+                const tileY = Math.floor((this.y + this.height) / TILE_SIZE);
+                
+                if (tileY >= 0 && tileY < MAP_HEIGHT && tileX >= 0 && tileX < MAP_WIDTH) {
+                    const blockBelow = map[tileY][tileX];
+                    if (blockBelow !== BLOCKS.AIR && blockBelow !== BLOCKS.WATER) {
+                        this.y = tileY * TILE_SIZE - this.height;
+                        this.vy = 0;
+                        this.onGround = true;
+                    }
+                }
+                
+                return false;
+            }
+            
+            explode() {
+                this.isExploding = true;
+                // 检查玩家是否在爆炸范围内
+                const dx = player.x - this.x;
+                const dy = player.y - this.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                if (dist < 60 && player.invincible <= 0) {
+                    playerDie();
+                }
+            }
+            
+            // 镐安全击杀 - 不会爆炸伤到玩家
+            explodeDefused() {
+                this.isExploding = true;
+                this.explosionRadius = 100; // 快速消失
+                // 不检测玩家伤害
+            }
+            
+            draw() {
+                const px = this.x - camera.x;
+                const py = this.y;
+                
+                if (px < -50 || px > canvas.width + 50) return;
+                
+                if (this.isExploding) {
+                    // 爆炸效果
+                    ctx.fillStyle = `rgba(255, ${100 + Math.random() * 100}, 0, ${1 - this.explosionRadius / 100})`;
+                    ctx.beginPath();
+                    ctx.arc(px + this.width/2, py + this.height/2, this.explosionRadius, 0, Math.PI * 2);
+                    ctx.fill();
+                    return;
+                }
+                
+                ctx.save();
+                if (this.facing < 0) {
+                    ctx.translate(px + this.width, py);
+                    ctx.scale(-1, 1);
+                    ctx.translate(-px, -py);
+                }
+                
+                // 闪烁效果（爆炸倒计时）
+                if (this.fuseTime > 0 && Math.floor(this.fuseTime / 5) % 2 === 0) {
+                    ctx.fillStyle = '#FFD700';
+                } else {
+                    ctx.fillStyle = '#2E8B57';
+                }
+                
+                // 身体
+                ctx.fillRect(px + 4, py + 10, 20, 20);
+                
+                // 头
+                ctx.fillStyle = this.fuseTime > 0 && Math.floor(this.fuseTime / 5) % 2 === 0 ? '#FFD700' : '#2E8B57';
+                ctx.fillRect(px + 2, py, 24, 14);
+                
+                // 脸
+                ctx.fillStyle = '#000';
+                ctx.fillRect(px + 6, py + 4, 4, 6);
+                ctx.fillRect(px + 18, py + 4, 4, 6);
+                ctx.fillRect(px + 10, py + 10, 8, 4);
+                
+                // 腿
+                ctx.fillStyle = this.fuseTime > 0 && Math.floor(this.fuseTime / 5) % 2 === 0 ? '#FFD700' : '#2E8B57';
+                ctx.fillRect(px + 4, py + 28, 6, 8);
+                ctx.fillRect(px + 18, py + 28, 6, 8);
+                
+                ctx.restore();
+            }
+        }
+        
+
+        // ===== 新增怪物类 =====
+
+        // 辅助：通用地面碰撞（供新怪物复用）
+        function enemyGroundCollision(e) {
+            e.vy += GRAVITY * 0.8;
+            if (e.vy > 15) e.vy = 15;
+            e.x += e.vx;
+            e.y += e.vy;
+            const tx = Math.floor((e.x + e.width / 2) / TILE_SIZE);
+            const ty = Math.floor((e.y + e.height) / TILE_SIZE);
+            if (ty >= 0 && ty < MAP_HEIGHT && tx >= 0 && tx < MAP_WIDTH) {
+                const b = map[ty][tx];
+                if (b !== BLOCKS.AIR && b !== BLOCKS.WATER) {
+                    e.y = ty * TILE_SIZE - e.height;
+                    e.vy = 0;
+                    e.onGround = true;
+                }
+            }
+        }
+
+        // 辅助：通用死亡粒子
+        function spawnDeathParticles(x, y, color) {
+            for (let i = 0; i < 10; i++) {
+                particles.push({
+                    x: x, y: y,
+                    vx: (Math.random() - 0.5) * 7,
+                    vy: Math.random() * -6 - 2,
+                    life: 28 + Math.random() * 14,
+                    color: color, size: 4 + Math.random() * 3
+                });
+            }
+        }
+
+        // ===== 僵尸 Zombie =====
+        class Zombie {
+            constructor(x, y) {
+                this.x = x; this.y = y;
+                this.width = 26; this.height = 36;
+                this.vx = 0; this.vy = 0;
+                this.onGround = false; this.facing = -1;
+                this.hp = 2; this.isExploding = false;
+                this.explosionRadius = 0; this.deathTimer = 0;
+            }
+            takeDamage(dmg) {
+                if (this.isExploding) return;
+                this.hp -= dmg;
+                if (this.hp <= 0) this.explode();
+            }
+            explode() {
+                this.isExploding = true;
+                spawnDeathParticles(this.x + this.width/2, this.y + this.height/2, '#5a8a3a');
+                score += 150;
+                playSound('enemy');
+            }
+            explodeDefused() { this.explode(); }
+            update() {
+                if (this.isExploding) {
+                    this.explosionRadius += 5;
+                    return this.explosionRadius > 60;
+                }
+                const dx = player.x - this.x;
+                const dist = Math.abs(dx);
+                if (dist < 220 && dist > 28) {
+                    this.vx = dx > 0 ? 0.85 : -0.85; // 比Creeper慢30%
+                    this.facing = dx > 0 ? 1 : -1;
+                } else { this.vx = 0; }
+                enemyGroundCollision(this);
+                return false;
+            }
+            draw() {
+                const px = this.x - camera.x;
+                const py = this.y;
+                if (px < -50 || px > canvas.width + 50) return;
+                if (this.isExploding) {
+                    ctx.fillStyle = `rgba(90,138,58,${1 - this.explosionRadius/60})`;
+                    ctx.beginPath();
+                    ctx.arc(px+this.width/2, py+this.height/2, this.explosionRadius, 0, Math.PI*2);
+                    ctx.fill();
+                    return;
+                }
+                ctx.save();
+                if (this.facing < 0) { ctx.translate(px+this.width,py); ctx.scale(-1,1); ctx.translate(-px,-py); }
+                // 身体（绿色破烂衣服）
+                ctx.fillStyle = '#4a7a2a'; ctx.fillRect(px+4, py+12, 18, 18);
+                // 头（灰绿皮肤）
+                ctx.fillStyle = '#7aaa5a'; ctx.fillRect(px+3, py, 20, 14);
+                // 眼睛（白色空洞）
+                ctx.fillStyle = '#fff'; ctx.fillRect(px+6, py+4, 4, 4); ctx.fillRect(px+16, py+4, 4, 4);
+                ctx.fillStyle = '#000'; ctx.fillRect(px+7, py+5, 2, 2); ctx.fillRect(px+17, py+5, 2, 2);
+                // 手臂（伸出）
+                ctx.fillStyle = '#4a7a2a'; ctx.fillRect(px, py+12, 4, 14); ctx.fillRect(px+22, py+12, 4, 14);
+                // 腿
+                ctx.fillStyle = '#2a4a1a'; ctx.fillRect(px+5, py+28, 6, 8); ctx.fillRect(px+15, py+28, 6, 8);
+                ctx.restore();
+            }
+        }
+
+        // ===== 骷髅 Skeleton =====
+        // 投射物：骷髅箭
+        class SkeletonArrow {
+            constructor(x, y, dir) {
+                this.x = x; this.y = y;
+                this.vx = dir * 4.5; this.vy = -1;
+                this.width = 16; this.height = 4;
+                this.life = 150; this.gravity = 0.08;
+            }
+            update() {
+                this.x += this.vx; this.y += this.vy;
+                this.vy += this.gravity; this.life--;
+                // 碰玩家
+                if (player.invincible <= 0 &&
+                    this.x < player.x+player.width && this.x+this.width > player.x &&
+                    this.y < player.y+player.height && this.y+this.height > player.y) {
+                    playerDie();
+                    return false;
+                }
+                // 碰地形
+                const tx = Math.floor(this.x / TILE_SIZE);
+                const ty = Math.floor(this.y / TILE_SIZE);
+                if (tx>=0&&tx<MAP_WIDTH&&ty>=0&&ty<MAP_HEIGHT && map[ty][tx]!==BLOCKS.AIR && map[ty][tx]!==BLOCKS.WATER) return false;
+                return this.life > 0;
+            }
+            draw() {
+                const px = this.x - camera.x;
+                const angle = Math.atan2(this.vy, this.vx);
+                ctx.save(); ctx.translate(px+this.width/2, this.y+this.height/2); ctx.rotate(angle);
+                ctx.fillStyle = '#ccc'; ctx.fillRect(-this.width/2, -1, this.width, 2);
+                ctx.fillStyle = '#888'; ctx.fillRect(this.width/2-4, -3, 4, 6);
+                ctx.restore();
+            }
+        }
+
+        class Skeleton {
+            constructor(x, y) {
+                this.x = x; this.y = y;
+                this.width = 24; this.height = 36;
+                this.vx = 0; this.vy = 0;
+                this.onGround = false; this.facing = -1;
+                this.hp = 2; this.isExploding = false;
+                this.explosionRadius = 0;
+                this.shootCooldown = 120; this.aimTimer = 0; this.isAiming = false;
+            }
+            takeDamage(dmg) {
+                if (this.isExploding) return;
+                this.hp -= dmg;
+                if (this.hp <= 0) this.explode();
+            }
+            explode() {
+                this.isExploding = true;
+                spawnDeathParticles(this.x+this.width/2, this.y+this.height/2, '#ddd');
+                score += 180; playSound('enemy');
+            }
+            explodeDefused() { this.explode(); }
+            update() {
+                if (this.isExploding) { this.explosionRadius += 5; return this.explosionRadius > 60; }
+                const dx = player.x - this.x;
+                const dist = Math.abs(dx);
+                this.facing = dx > 0 ? 1 : -1;
+                // 保持距离 80~200px
+                if (dist < 80) { this.vx = dx > 0 ? -1 : 1; }
+                else if (dist > 200) { this.vx = dx > 0 ? 1 : -1; }
+                else { this.vx = 0; }
+                // 射击逻辑
+                if (dist < 200) {
+                    this.shootCooldown--;
+                    if (this.shootCooldown <= 0 && !this.isAiming) {
+                        this.isAiming = true; this.aimTimer = 60; // 1秒举弓预警
+                    }
+                }
+                if (this.isAiming) {
+                    this.aimTimer--;
+                    this.vx = 0;
+                    if (this.aimTimer <= 0) {
+                        this.isAiming = false;
+                        this.shootCooldown = 150;
+                        skeletonArrows.push(new SkeletonArrow(
+                            this.x + (this.facing>0 ? this.width : 0),
+                            this.y + 10, this.facing));
+                    }
+                }
+                enemyGroundCollision(this);
+                return false;
+            }
+            draw() {
+                const px = this.x - camera.x;
+                const py = this.y;
+                if (px < -50 || px > canvas.width + 50) return;
+                if (this.isExploding) {
+                    ctx.fillStyle = `rgba(220,220,220,${1-this.explosionRadius/60})`;
+                    ctx.beginPath(); ctx.arc(px+this.width/2,py+this.height/2,this.explosionRadius,0,Math.PI*2); ctx.fill();
+                    return;
+                }
+                ctx.save();
+                if (this.facing < 0) { ctx.translate(px+this.width,py); ctx.scale(-1,1); ctx.translate(-px,-py); }
+                // 骨架身体
+                ctx.fillStyle = '#ddd'; ctx.fillRect(px+6,py+12,12,18);
+                // 骨架纹理（黑色缝隙）
+                ctx.fillStyle = '#aaa'; ctx.fillRect(px+8,py+16,8,2); ctx.fillRect(px+8,py+22,8,2);
+                // 头
+                ctx.fillStyle = '#eee'; ctx.fillRect(px+4,py,16,14);
+                // 眼睛（黑洞）
+                ctx.fillStyle = '#000'; ctx.fillRect(px+6,py+4,4,4); ctx.fillRect(px+14,py+4,4,4);
+                // 举弓动画
+                if (this.isAiming) {
+                    ctx.fillStyle = '#8B4513';
+                    ctx.fillRect(px+this.width, py+8, 3, 16); // 弓
+                    ctx.fillStyle = '#ccc'; ctx.fillRect(px+this.width+1, py+8, 1, 16); // 弦
+                }
+                // 手臂
+                ctx.fillStyle = '#ddd'; ctx.fillRect(px+1,py+12,5,12); ctx.fillRect(px+18,py+12,5,12);
+                // 腿
+                ctx.fillRect(px+6,py+28,5,8); ctx.fillRect(px+13,py+28,5,8);
+                ctx.restore();
+            }
+        }
+
+
+        // ===== 蜘蛛 Spider =====
+        class Spider {
+            constructor(x, y) {
+                this.x = x; this.y = y;
+                this.width = 30; this.height = 20;
+                this.vx = 0; this.vy = 0;
+                this.onGround = false; this.facing = -1;
+                this.hp = 2; this.isExploding = false;
+                this.explosionRadius = 0;
+                this.crouchTimer = 0; this.isCrouching = false; this.jumpCooldown = 90;
+            }
+            takeDamage(dmg) {
+                if (this.isExploding) return;
+                this.hp -= dmg;
+                if (this.hp <= 0) this.explode();
+            }
+            explode() {
+                this.isExploding = true;
+                spawnDeathParticles(this.x+this.width/2, this.y+this.height/2, '#333');
+                score += 160; playSound('enemy');
+            }
+            explodeDefused() { this.explode(); }
+            update() {
+                if (this.isExploding) { this.explosionRadius += 5; return this.explosionRadius > 60; }
+                const dx = player.x - this.x;
+                const dist = Math.abs(dx);
+                this.facing = dx > 0 ? 1 : -1;
+                if (this.isCrouching) {
+                    this.vx = 0;
+                    this.crouchTimer--;
+                    if (this.crouchTimer <= 0) {
+                        this.isCrouching = false;
+                        // 跳扑
+                        this.vy = -10;
+                        this.vx = this.facing * 5;
+                        this.onGround = false;
+                        this.jumpCooldown = 100;
+                    }
+                } else {
+                    if (dist < 180 && dist > 40) { this.vx = this.facing * 1.4; }
+                    else { this.vx = 0; }
+                    // 蹲伏预备
+                    if (dist < 100 && this.onGround && this.jumpCooldown <= 0) {
+                        this.isCrouching = true;
+                        this.crouchTimer = 48; // 0.8秒预警
+                    }
+                    if (this.jumpCooldown > 0) this.jumpCooldown--;
+                }
+                enemyGroundCollision(this);
+                return false;
+            }
+            draw() {
+                const px = this.x - camera.x;
+                const py = this.y;
+                if (px < -50 || px > canvas.width + 50) return;
+                if (this.isExploding) {
+                    ctx.fillStyle = `rgba(50,50,50,${1-this.explosionRadius/60})`;
+                    ctx.beginPath(); ctx.arc(px+this.width/2,py+this.height/2,this.explosionRadius,0,Math.PI*2); ctx.fill();
+                    return;
+                }
+                const squat = this.isCrouching ? 4 : 0; // 蹲伏时压低
+                // 身体（椭圆形）
+                ctx.fillStyle = '#222';
+                ctx.beginPath(); ctx.ellipse(px+this.width/2, py+this.height/2+squat, 12, 8, 0, 0, Math.PI*2); ctx.fill();
+                // 头
+                ctx.fillStyle = '#333';
+                ctx.beginPath(); ctx.ellipse(px+(this.facing>0?this.width-6:6), py+this.height/2-2+squat, 7, 6, 0, 0, Math.PI*2); ctx.fill();
+                // 眼睛（红色）
+                ctx.fillStyle = '#f00';
+                const ex = this.facing > 0 ? px+this.width-4 : px+2;
+                ctx.fillRect(ex, py+this.height/2-5+squat, 3, 3);
+                ctx.fillRect(ex+(this.facing>0?-5:5), py+this.height/2-5+squat, 3, 3);
+                // 腿（8条）
+                ctx.strokeStyle = '#444'; ctx.lineWidth = 2;
+                for (let i = 0; i < 4; i++) {
+                    const lx = px + 6 + i * 5;
+                    const ly = py + this.height/2 + squat;
+                    ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx-4, ly+8); ctx.stroke();
+                    ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx+4, ly+8); ctx.stroke();
+                }
+            }
+        }
+
+        // ===== 烈焰人 Blaze =====
+        class BlazeFireball {
+            constructor(x, y, dir) {
+                this.x = x; this.y = y;
+                this.vx = dir * 3; this.vy = 0;
+                this.width = 12; this.height = 12;
+                this.life = 200; this.frame = 0;
+            }
+            update() {
+                this.x += this.vx; this.y += this.vy; this.life--; this.frame++;
+                if (player.invincible <= 0 &&
+                    this.x < player.x+player.width && this.x+this.width > player.x &&
+                    this.y < player.y+player.height && this.y+this.height > player.y) {
+                    playerDie(); return false;
+                }
+                const tx = Math.floor((this.x+6)/TILE_SIZE), ty = Math.floor((this.y+6)/TILE_SIZE);
+                if (tx>=0&&tx<MAP_WIDTH&&ty>=0&&ty<MAP_HEIGHT && map[ty][tx]!==BLOCKS.AIR && map[ty][tx]!==BLOCKS.WATER) return false;
+                return this.life > 0;
+            }
+            draw() {
+                const px = this.x - camera.x;
+                const flicker = Math.sin(this.frame * 0.4) * 2;
+                ctx.fillStyle = '#FF6600';
+                ctx.beginPath(); ctx.arc(px+6, this.y+6, 6+flicker, 0, Math.PI*2); ctx.fill();
+                ctx.fillStyle = '#FFCC00';
+                ctx.beginPath(); ctx.arc(px+6, this.y+6, 3+flicker*0.5, 0, Math.PI*2); ctx.fill();
+            }
+        }
+
+        class Blaze {
+            constructor(x, y) {
+                this.x = x; this.y = y - 20; // 悬浮
+                this.width = 24; this.height = 32;
+                this.vx = 0; this.vy = 0;
+                this.onGround = false; this.facing = -1;
+                this.hp = 2; this.isExploding = false;
+                this.explosionRadius = 0;
+                this.shootCooldown = 180; this.floatTimer = 0;
+                this.baseY = this.y;
+            }
+            takeDamage(dmg) {
+                if (this.isExploding) return;
+                this.hp -= dmg;
+                if (this.hp <= 0) this.explode();
+            }
+            explode() {
+                this.isExploding = true;
+                spawnDeathParticles(this.x+this.width/2, this.y+this.height/2, '#FF6600');
+                score += 220; playSound('enemy');
+            }
+            explodeDefused() { this.explode(); }
+            update() {
+                if (this.isExploding) { this.explosionRadius += 5; return this.explosionRadius > 70; }
+                this.floatTimer++;
+                const dx = player.x - this.x;
+                this.facing = dx > 0 ? 1 : -1;
+                // 水平缓慢追踪
+                if (Math.abs(dx) > 60) this.vx = this.facing * 0.6;
+                else this.vx = 0;
+                this.x += this.vx;
+                // 悬浮上下飘动（不用重力）
+                this.y = this.baseY + Math.sin(this.floatTimer * 0.04) * 12;
+                // 射击
+                this.shootCooldown--;
+                if (this.shootCooldown <= 0 && Math.abs(dx) < 300) {
+                    this.shootCooldown = 180;
+                    blazeFireballs.push(new BlazeFireball(
+                        this.x + (this.facing>0 ? this.width : 0),
+                        this.y + 12, this.facing));
+                }
+                return false;
+            }
+            draw() {
+                const px = this.x - camera.x;
+                const py = this.y;
+                if (px < -50 || px > canvas.width + 50) return;
+                if (this.isExploding) {
+                    ctx.fillStyle = `rgba(255,102,0,${1-this.explosionRadius/70})`;
+                    ctx.beginPath(); ctx.arc(px+this.width/2,py+this.height/2,this.explosionRadius,0,Math.PI*2); ctx.fill();
+                    return;
+                }
+                // 火焰光晕
+                const glow = ctx.createRadialGradient(px+12,py+16,2,px+12,py+16,20);
+                glow.addColorStop(0,'rgba(255,150,0,0.4)'); glow.addColorStop(1,'rgba(255,150,0,0)');
+                ctx.fillStyle = glow; ctx.fillRect(px-8,py-8,40,48);
+                // 身体（黄色）
+                ctx.fillStyle = '#FFD700'; ctx.fillRect(px+6,py+10,12,18);
+                // 头
+                ctx.fillStyle = '#FFAA00'; ctx.fillRect(px+4,py,16,12);
+                // 眼睛（红色发光）
+                ctx.fillStyle = '#FF0000'; ctx.fillRect(px+6,py+3,4,4); ctx.fillRect(px+14,py+3,4,4);
+                // 火焰棒（周围旋转）
+                ctx.fillStyle = '#FF6600';
+                for (let i = 0; i < 4; i++) {
+                    const a = this.floatTimer * 0.05 + i * Math.PI/2;
+                    const fx = px+12 + Math.cos(a)*14, fy = py+16 + Math.sin(a)*8;
+                    ctx.fillRect(fx-2, fy-6, 4, 12);
+                }
+            }
+        }
+
+
+        // ===== 女巫 Witch =====
+        class WitchPotion {
+            constructor(x, y, dir) {
+                this.x = x; this.y = y;
+                this.vx = dir * 3.5; this.vy = -7;
+                this.width = 10; this.height = 10;
+                this.life = 120; this.frame = 0;
+                this.landed = false;
+            }
+            update() {
+                if (this.landed) { this.life--; return this.life <= 0; }
+                this.vy += 0.35; this.x += this.vx; this.y += this.vy; this.life--; this.frame++;
+                // 落地检测
+                const tx = Math.floor(this.x/TILE_SIZE), ty = Math.floor((this.y+this.height)/TILE_SIZE);
+                if (tx>=0&&tx<MAP_WIDTH&&ty>=0&&ty<MAP_HEIGHT && map[ty][tx]!==BLOCKS.AIR && map[ty][tx]!==BLOCKS.WATER) {
+                    this.landed = true; this.life = 40;
+                    // 减速效果（不扣血）
+                    if (player.x < this.x+40 && player.x+player.width > this.x-40 &&
+                        player.y < this.y+40 && player.y+player.height > this.y-40) {
+                        player.speedBoost = -120; // 负值=减速（直接覆盖，不影响加速药水逻辑）
+                    }
+                }
+                return this.life <= 0;
+            }
+            draw() {
+                const px = this.x - camera.x;
+                if (!this.landed) {
+                    // 飞行中：紫色泡泡
+                    ctx.fillStyle = `rgba(180,0,255,0.8)`;
+                    ctx.beginPath(); ctx.arc(px+5, this.y+5, 5, 0, Math.PI*2); ctx.fill();
+                    ctx.fillStyle = 'rgba(220,150,255,0.6)';
+                    ctx.beginPath(); ctx.arc(px+3, this.y+3, 2, 0, Math.PI*2); ctx.fill();
+                } else {
+                    // 落地：紫色烟雾扩散
+                    const r = (40 - this.life) * 1.5;
+                    ctx.fillStyle = `rgba(180,0,255,${this.life/40*0.4})`;
+                    ctx.beginPath(); ctx.arc(px+5, this.y+5, r, 0, Math.PI*2); ctx.fill();
+                }
+            }
+        }
+
+        class Witch {
+            constructor(x, y) {
+                this.x = x; this.y = y;
+                this.width = 22; this.height = 38;
+                this.vx = 0; this.vy = 0;
+                this.onGround = false; this.facing = -1;
+                this.hp = 3; this.isExploding = false;
+                this.explosionRadius = 0;
+                this.throwCooldown = 200;
+            }
+            takeDamage(dmg) {
+                if (this.isExploding) return;
+                this.hp -= dmg;
+                if (this.hp <= 0) this.explode();
+            }
+            explode() {
+                this.isExploding = true;
+                spawnDeathParticles(this.x+this.width/2, this.y+this.height/2, '#9900cc');
+                score += 200; playSound('enemy');
+            }
+            explodeDefused() { this.explode(); }
+            update() {
+                if (this.isExploding) { this.explosionRadius += 5; return this.explosionRadius > 60; }
+                const dx = player.x - this.x;
+                const dist = Math.abs(dx);
+                this.facing = dx > 0 ? 1 : -1;
+                // 保持距离
+                if (dist < 100) { this.vx = dx > 0 ? -0.9 : 0.9; }
+                else if (dist > 250) { this.vx = dx > 0 ? 0.9 : -0.9; }
+                else { this.vx = 0; }
+                // 投掷药水
+                this.throwCooldown--;
+                if (this.throwCooldown <= 0 && dist < 280) {
+                    this.throwCooldown = 240;
+                    witchPotions.push(new WitchPotion(
+                        this.x + (this.facing>0 ? this.width : 0),
+                        this.y + 8, this.facing));
+                }
+                enemyGroundCollision(this);
+                return false;
+            }
+            draw() {
+                const px = this.x - camera.x;
+                const py = this.y;
+                if (px < -50 || px > canvas.width + 50) return;
+                if (this.isExploding) {
+                    ctx.fillStyle = `rgba(153,0,204,${1-this.explosionRadius/60})`;
+                    ctx.beginPath(); ctx.arc(px+this.width/2,py+this.height/2,this.explosionRadius,0,Math.PI*2); ctx.fill();
+                    return;
+                }
+                ctx.save();
+                if (this.facing < 0) { ctx.translate(px+this.width,py); ctx.scale(-1,1); ctx.translate(-px,-py); }
+                // 帽子（黑色尖帽）
+                ctx.fillStyle = '#111';
+                ctx.beginPath(); ctx.moveTo(px+11,py); ctx.lineTo(px+4,py+10); ctx.lineTo(px+18,py+10); ctx.closePath(); ctx.fill();
+                ctx.fillRect(px+2,py+10,18,4); // 帽檐
+                // 脸
+                ctx.fillStyle = '#8aaa5a'; ctx.fillRect(px+4,py+14,14,12);
+                // 眼睛
+                ctx.fillStyle = '#000'; ctx.fillRect(px+6,py+17,3,3); ctx.fillRect(px+13,py+17,3,3);
+                // 鼻子（大）
+                ctx.fillStyle = '#6a8a3a'; ctx.fillRect(px+9,py+21,4,4);
+                // 身体（紫色长袍）
+                ctx.fillStyle = '#6600aa'; ctx.fillRect(px+3,py+26,16,20);
+                // 手持药水
+                ctx.fillStyle = '#cc00ff'; ctx.fillRect(px+18,py+28,4,8);
+                ctx.restore();
+            }
+        }
+
+        // ===== 末影人 Enderman =====
+        class Enderman {
+            constructor(x, y) {
+                this.x = x; this.y = y;
+                this.width = 20; this.height = 48; // 高挑
+                this.vx = 0; this.vy = 0;
+                this.onGround = false; this.facing = -1;
+                this.hp = 3; this.isExploding = false;
+                this.explosionRadius = 0;
+                this.teleportCooldown = 0; this.teleportFlash = 0;
+                this.angry = false; // 被攻击后变愤怒
+                this.angryTimer = 0;
+            }
+            takeDamage(dmg) {
+                if (this.isExploding) return;
+                this.hp -= dmg;
+                if (this.hp <= 0) { this.explode(); return; }
+                // 被攻击后传送到玩家背后
+                if (this.teleportCooldown <= 0) {
+                    this.teleportFlash = 20;
+                    this.teleportCooldown = 120;
+                    this.angry = true; this.angryTimer = 180;
+                    // 传送到玩家背后
+                    const behindX = player.x + (player.facing > 0 ? -this.width - 20 : player.width + 20);
+                    this.x = Math.max(0, Math.min(behindX, MAP_WIDTH * TILE_SIZE - this.width));
+                    this.y = player.y;
+                    // 传送粒子
+                    spawnDeathParticles(this.x+this.width/2, this.y+this.height/2, '#aa00ff');
+                }
+            }
+            explode() {
+                this.isExploding = true;
+                spawnDeathParticles(this.x+this.width/2, this.y+this.height/2, '#aa00ff');
+                score += 250; playSound('enemy');
+            }
+            explodeDefused() { this.explode(); }
+            update() {
+                if (this.isExploding) { this.explosionRadius += 5; return this.explosionRadius > 70; }
+                if (this.teleportFlash > 0) this.teleportFlash--;
+                if (this.teleportCooldown > 0) this.teleportCooldown--;
+                if (this.angryTimer > 0) this.angryTimer--;
+                else this.angry = false;
+                const dx = player.x - this.x;
+                this.facing = dx > 0 ? 1 : -1;
+                // 愤怒时追踪玩家
+                if (this.angry) {
+                    this.vx = this.facing * 1.5;
+                } else {
+                    // 平时缓慢游荡
+                    if (Math.abs(dx) > 300) this.vx = this.facing * 0.5;
+                    else this.vx = 0;
+                }
+                enemyGroundCollision(this);
+                return false;
+            }
+            draw() {
+                const px = this.x - camera.x;
+                const py = this.y;
+                if (px < -50 || px > canvas.width + 50) return;
+                if (this.isExploding) {
+                    ctx.fillStyle = `rgba(170,0,255,${1-this.explosionRadius/70})`;
+                    ctx.beginPath(); ctx.arc(px+this.width/2,py+this.height/2,this.explosionRadius,0,Math.PI*2); ctx.fill();
+                    return;
+                }
+                // 传送闪烁
+                if (this.teleportFlash > 0 && Math.floor(this.teleportFlash/3)%2===0) {
+                    ctx.fillStyle = 'rgba(170,0,255,0.6)';
+                    ctx.fillRect(px-4, py-4, this.width+8, this.height+8);
+                }
+                ctx.save();
+                if (this.facing < 0) { ctx.translate(px+this.width,py); ctx.scale(-1,1); ctx.translate(-px,-py); }
+                // 细长身体（黑色）
+                ctx.fillStyle = this.angry ? '#330033' : '#111';
+                ctx.fillRect(px+4, py+14, 12, 28); // 身体
+                ctx.fillRect(px+1, py+14, 4, 20); // 左臂
+                ctx.fillRect(px+15, py+14, 4, 20); // 右臂
+                ctx.fillRect(px+5, py+40, 4, 8); // 左腿
+                ctx.fillRect(px+11, py+40, 4, 8); // 右腿
+                // 头
+                ctx.fillStyle = this.angry ? '#220022' : '#111';
+                ctx.fillRect(px+2, py, 16, 16);
+                // 眼睛（紫色发光）
+                ctx.fillStyle = this.angry ? '#ff00ff' : '#aa00ff';
+                ctx.fillRect(px+4, py+5, 4, 3); ctx.fillRect(px+12, py+5, 4, 3);
+                // 紫色粒子光晕
+                ctx.fillStyle = 'rgba(170,0,255,0.15)';
+                ctx.beginPath(); ctx.arc(px+10, py+24, 18, 0, Math.PI*2); ctx.fill();
+                ctx.restore();
+            }
+        }
+
+
+        // 关卡怪物类型配置
+        const LEVEL_ENEMY_TYPES = [
+            ['creeper', 'zombie', 'skeleton'],   // 关1 草原
+            ['creeper', 'spider', 'skeleton'],   // 关2 矿洞
+            ['creeper', 'blaze', 'witch'],        // 关3 地狱
+            ['creeper', 'enderman'],              // 关4 末地
+        ];
+
+        function createEnemy(type, x, y) {
+            switch(type) {
+                case 'zombie':   return new Zombie(x, y);
+                case 'skeleton': return new Skeleton(x, y);
+                case 'spider':   return new Spider(x, y);
+                case 'blaze':    return new Blaze(x, y);
+                case 'witch':    return new Witch(x, y);
+                case 'enderman': return new Enderman(x, y);
+                default:         return new Creeper(x, y);
+            }
+        }
+
+        // 生成敌人 - 根据当前关卡
+        // 各怪物高度，用于计算正确的 spawn y（脚踩地面）
+        const ENEMY_HEIGHTS = {
+            creeper: 36, zombie: 36, skeleton: 36,
+            spider: 20, blaze: 32, witch: 38, enderman: 48
+        };
+
+        function spawnEnemies() {
+            const level = LEVELS[currentLevel];
+            const surfaceY = (level.groundLevel - 2) * TILE_SIZE;
+            const types = LEVEL_ENEMY_TYPES[currentLevel] || ['creeper'];
+            enemies = level.enemies.map((x, i) => {
+                const type = types[i % types.length];
+                const h = ENEMY_HEIGHTS[type] || 36;
+                // Blaze 悬浮在地面上方28px，其他怪物脚踩地面
+                const ey = type === 'blaze' ? surfaceY - h - 28 : surfaceY - h;
+                return createEnemy(type, x, ey);
+            });
+        }
+        
+        // 金币数组
+        let coins = [];
+        
+        // 金币类（绿宝石风格）
+        class Coin {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.width = 24;
+                this.height = 24;
+                this.collected = false;
+                this.bobOffset = Math.random() * Math.PI * 2;
+                this.sparkles = [];
+            }
+            
+            update() {
+                if (this.collected) {
+                    this.sparkles = this.sparkles.filter(s => {
+                        s.life--;
+                        s.x += s.vx;
+                        s.y += s.vy;
+                        s.vy += 0.2;
+                        return s.life > 0;
+                    });
+                    return this.sparkles.length === 0;
+                }
+                
+                this.bobOffset += 0.1;
+                
+                // 检查玩家碰撞
+                const px = player.x;
+                const py = player.y;
+                if (px < this.x + this.width &&
+                    px + player.width > this.x &&
+                    py < this.y + this.height &&
+                    py + player.height > this.y) {
+                    this.collect();
+                }
+                
+                return false;
+            }
+            
+            collect() {
+                this.collected = true;
+                score += 50;
+                gems++;
+                playSound('coin');
+                for (let i = 0; i < 8; i++) {
+                    this.sparkles.push({
+                        x: this.x + this.width / 2,
+                        y: this.y + this.height / 2,
+                        vx: (Math.random() - 0.5) * 6,
+                        vy: (Math.random() - 0.5) * 6 - 2,
+                        life: 20
+                    });
+                }
+            }
+            
+            draw() {
+                const px = this.x - camera.x;
+                const py = this.y + Math.sin(this.bobOffset) * 3;
+                
+                if (px < -50 || px > canvas.width + 50) return;
+                
+                if (this.collected) {
+                    // 绘制粒子
+                    this.sparkles.forEach(s => {
+                        ctx.fillStyle = `rgba(80, 230, 255, ${s.life / 20})`;
+                        ctx.beginPath();
+                        ctx.arc(s.x - camera.x, s.y, 3, 0, Math.PI * 2);
+                        ctx.fill();
+                    });
+                    return;
+                }
+                
+                // 绿宝石主体
+                ctx.fillStyle = '#50E3FF';
+                ctx.beginPath();
+                ctx.moveTo(px + 12, py);
+                ctx.lineTo(px + 24, py + 12);
+                ctx.lineTo(px + 12, py + 24);
+                ctx.lineTo(px, py + 12);
+                ctx.closePath();
+                ctx.fill();
+                
+                // 高光
+                ctx.fillStyle = '#90F0FF';
+                ctx.beginPath();
+                ctx.moveTo(px + 12, py + 2);
+                ctx.lineTo(px + 20, py + 10);
+                ctx.lineTo(px + 12, py + 12);
+                ctx.lineTo(px + 4, py + 10);
+                ctx.closePath();
+                ctx.fill();
+                
+                // 阴影
+                ctx.fillStyle = '#40C0D0';
+                ctx.beginPath();
+                ctx.moveTo(px + 12, py + 14);
+                ctx.lineTo(px + 22, py + 12);
+                ctx.lineTo(px + 12, py + 22);
+                ctx.closePath();
+                ctx.fill();
+                
+                // 边框发光
+                ctx.strokeStyle = 'rgba(80, 227, 255, 0.5)';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(px + 12, py);
+                ctx.lineTo(px + 24, py + 12);
+                ctx.lineTo(px + 12, py + 24);
+                ctx.lineTo(px, py + 12);
+                ctx.closePath();
+                ctx.stroke();
+            }
+        }
+        
+        // 生成金币
+        function spawnCoins() {
+            coins = [];
+            const level = LEVELS[currentLevel];
+            const groundY = level.groundLevel;
+            const surfaceTileY = groundY - 2; // GRASS 层（地面表面）
+
+            // 地面上的金币（放在地面表面上方一格）
+            for (let x = 8; x <= 20; x += 2) {
+                coins.push(new Coin(x * TILE_SIZE + 4, (surfaceTileY - 1) * TILE_SIZE + 8));
+            }
+            
+            // 浮空平台金币
+            for (let x = 31; x <= 36; x++) {
+                coins.push(new Coin(x * TILE_SIZE + 4, 9 * TILE_SIZE + 4));
+            }
+            for (let x = 51; x <= 55; x++) {
+                coins.push(new Coin(x * TILE_SIZE + 4, 7 * TILE_SIZE + 4));
+            }
+            for (let x = 71; x <= 76; x++) {
+                coins.push(new Coin(x * TILE_SIZE + 4, 10 * TILE_SIZE + 4));
+            }
+            
+            // 更多地面金币
+            for (let x = 40; x < 100; x += 3) {
+                coins.push(new Coin(x * TILE_SIZE + 4, (surfaceTileY - 1) * TILE_SIZE + 4));
+            }
+            
+            // 根据关卡配置放置箭袋
+            level.arrowPacks.forEach(p => {
+                arrowPacks.push(new ArrowPack(p.x * TILE_SIZE, p.y * TILE_SIZE + 8));
+            });
+
+            // 关卡专属武器箱
+            if (currentLevel === 0) {
+                // 第1关：剑箱（tile x=35，地面上）
+                const swordY = (surfaceTileY - 1) * TILE_SIZE;
+                weaponChests.push(new WeaponChest(35 * TILE_SIZE, swordY, 'sword'));
+            }
+
+            // ===== 每关3个藏宝箱 =====
+            // 奖励池：宝石/生命/箭矢/速度
+            const rewards = [
+                { type: 'gems',   amount: 8 },
+                { type: 'life',   amount: 1 },
+                { type: 'arrows', amount: 10 },
+                { type: 'speed',  amount: 1 },
+                { type: 'gems',   amount: 5 },
+            ];
+            // 每关宝箱位置（tile坐标，y=平台高度）
+            const chestConfigs = [
+                // 第1关：草原
+                [ {tx:22, ty:surfaceTileY-1}, {tx:52, ty:7}, {tx:90, ty:surfaceTileY-1} ],
+                // 第2关：矿洞（顶棚下方平台）
+                [ {tx:30, ty:10}, {tx:65, ty:6}, {tx:110, ty:8} ],
+                // 第3关：地狱（浮空平台上）
+                [ {tx:38, ty:7}, {tx:68, ty:5}, {tx:100, ty:8} ],
+                // 第4关：末地（浮空岛上）
+                [ {tx:42, ty:8}, {tx:82, ty:8}, {tx:122, ty:8} ],
+            ];
+            const configs = chestConfigs[currentLevel] || chestConfigs[0];
+            configs.forEach((cfg, i) => {
+                const reward = rewards[i % rewards.length];
+                treasureChests.push(new TreasureChest(
+                    cfg.tx * TILE_SIZE,
+                    cfg.ty * TILE_SIZE - 24,
+                    reward
+                ));
+            });
+        }
+        
+        // 箭袋拾取物
+        let arrowPacks = [];
+        
+        class ArrowPack {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.width = 24;
+                this.height = 20;
+                this.collected = false;
+                this.amount = 5; // 每个箭袋给5支箭
+            }
+            
+            update() {
+                if (this.collected) return true;
+                
+                // 检查玩家碰撞
+                const px = player.x;
+                const py = player.y;
+                if (px < this.x + this.width &&
+                    px + player.width > this.x &&
+                    py < this.y + this.height &&
+                    py + player.height > this.y) {
+                    this.collected = true;
+                    player.arrows += this.amount;
+                    return true;
+                }
+                
+                return false;
+            }
+            
+            draw() {
+                const px = this.x - camera.x;
+                const py = this.y;
+                
+                if (px < -50 || px > canvas.width + 50) return;
+                if (this.collected) return;
+                
+                // 箭袋 - 棕色皮革
+                ctx.fillStyle = '#8B4513';
+                ctx.fillRect(px, py, 20, 16);
+                
+                // 袋子阴影
+                ctx.fillStyle = '#6B3410';
+                ctx.fillRect(px + 4, py + 4, 12, 8);
+                
+                // 箭尾羽毛
+                ctx.fillStyle = '#FF4444';
+                ctx.fillRect(px + 6, py - 6, 8, 6);
+                ctx.fillStyle = '#CC3333';
+                ctx.fillRect(px + 8, py - 4, 4, 4);
+                
+                // 标签 "5"
+                ctx.fillStyle = '#FFF';
+                ctx.font = 'bold 8px monospace';
+                ctx.fillText('5', px + 6, py + 12);
+            }
+        }
+        
+        // 武器箱数组
+        let weaponChests = [];
+
+        class WeaponChest {
+            constructor(x, y, weaponId) {
+                this.x = x;
+                this.y = y;
+                this.width = 20;
+                this.height = 18;
+                this.weaponId = weaponId;
+                this.collected = false;
+            }
+
+            update() {
+                if (this.collected) return true;
+                const px = player.x, py = player.y;
+                if (px < this.x + this.width && px + player.width > this.x &&
+                    py < this.y + this.height && py + player.height > this.y) {
+                    this.collected = true;
+                    pickupWeapon(this.weaponId);
+                    return true;
+                }
+                return false;
+            }
+
+            draw() {
+                const sx = this.x - camera.x;
+                const sy = this.y;
+                if (sx < -50 || sx > canvas.width + 50 || this.collected) return;
+                // 箱子主体（棕色）
+                ctx.fillStyle = '#8B5E3C';
+                ctx.fillRect(sx, sy, 20, 14);
+                // 箱盖（深棕）
+                ctx.fillStyle = '#6B3F1F';
+                ctx.fillRect(sx, sy, 20, 5);
+                // 金色锁扣
+                ctx.fillStyle = '#FFD700';
+                ctx.fillRect(sx + 8, sy + 4, 4, 6);
+                // 武器图标
+                ctx.font = '10px serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                const icons = { sword:'⚔️', axe:'🪓', crossbow:'🏹', pickaxe:'⛏️', bow:'🏹' };
+                ctx.fillText(icons[this.weaponId] || '?', sx + 10, sy - 6);
+                ctx.textBaseline = 'alphabetic';
+            }
+        }
+
+        // 藏宝箱数组
+        let treasureChests = [];
+        let chestsFoundThisLevel = 0;
+        const CHESTS_PER_LEVEL = 3;
+
+        class TreasureChest {
+            constructor(x, y, reward) {
+                this.x = x;
+                this.y = y;
+                this.width = 28;
+                this.height = 24;
+                this.reward = reward; // { type: 'gems'|'life'|'arrows'|'speed', amount }
+                this.opened = false;
+                this.openAnim = 0;   // 0→20 开盖动画
+                this.bobOffset = Math.random() * Math.PI * 2;
+                this.glowPhase = Math.random() * Math.PI * 2;
+            }
+
+            update() {
+                this.bobOffset += 0.05;
+                this.glowPhase += 0.08;
+
+                if (this.opened) {
+                    this.openAnim = Math.min(20, this.openAnim + 1);
+                    return this.openAnim >= 20;
+                }
+
+                // 玩家碰触触发
+                const px = player.x, py = player.y;
+                if (px < this.x + this.width && px + player.width > this.x &&
+                    py < this.y + this.height && py + player.height > this.y) {
+                    this.open();
+                }
+                return false;
+            }
+
+            open() {
+                if (this.opened) return;
+                this.opened = true;
+                chestsFoundThisLevel++;
+                playSound('chest');
+
+                // 发放奖励
+                const r = this.reward;
+                if (r.type === 'gems')   { gems += r.amount; showNotification(`💎 ×${r.amount} 宝石！`, 90); }
+                if (r.type === 'life')   { lives++; showNotification('❤️ 多一条命！', 90); }
+                if (r.type === 'arrows') { player.arrows += r.amount; showNotification(`🏹 ×${r.amount} 箭矢！`, 90); }
+                if (r.type === 'speed')  { player.speedBoost = 1200; showNotification('⚡ 速度提升！', 90); }
+                score += 300;
+
+                // 爆出彩色粒子
+                const colors = ['#FFD700','#FF6600','#FF44AA','#44FFAA','#44AAFF','#FFFFFF'];
+                for (let i = 0; i < 24; i++) {
+                    const angle = (i / 24) * Math.PI * 2;
+                    particles.push({
+                        x: this.x + this.width / 2,
+                        y: this.y + this.height / 2,
+                        vx: Math.cos(angle) * (3 + Math.random() * 4),
+                        vy: Math.sin(angle) * (3 + Math.random() * 4) - 3,
+                        life: 35 + Math.random() * 20,
+                        color: colors[i % colors.length],
+                        size: 5 + Math.random() * 4
+                    });
+                }
+            }
+
+            draw() {
+                const sx = this.x - camera.x;
+                const sy = this.y + Math.sin(this.bobOffset) * 3;
+                if (sx < -60 || sx > canvas.width + 60) return;
+
+                if (this.opened) {
+                    // 开盖动画：盖子飞起
+                    const lidY = sy - this.openAnim * 2;
+                    const lidAlpha = 1 - this.openAnim / 20;
+                    ctx.globalAlpha = lidAlpha;
+                    ctx.fillStyle = '#8B5E3C';
+                    ctx.fillRect(sx, lidY, 28, 6);
+                    ctx.fillStyle = '#FFD700';
+                    ctx.fillRect(sx + 10, lidY + 1, 8, 4);
+                    ctx.globalAlpha = 1;
+                    // 箱体（空）
+                    ctx.fillStyle = '#5C3A1E';
+                    ctx.fillRect(sx, sy + 6, 28, 18);
+                    ctx.fillStyle = '#3A2010';
+                    ctx.fillRect(sx + 2, sy + 8, 24, 14);
+                    return;
+                }
+
+                // 发光效果
+                const glow = 0.4 + Math.sin(this.glowPhase) * 0.3;
+                ctx.shadowColor = '#FFD700';
+                ctx.shadowBlur = 12 * glow;
+
+                // 箱体
+                ctx.fillStyle = '#8B5E3C';
+                ctx.fillRect(sx, sy + 6, 28, 18);
+                // 木纹
+                ctx.fillStyle = '#6B3F1F';
+                ctx.fillRect(sx + 2, sy + 8, 24, 3);
+                ctx.fillRect(sx + 2, sy + 16, 24, 3);
+                // 铁箍
+                ctx.fillStyle = '#888';
+                ctx.fillRect(sx, sy + 11, 28, 3);
+                ctx.fillRect(sx + 12, sy + 6, 4, 18);
+
+                // 箱盖
+                ctx.fillStyle = '#A0703A';
+                ctx.fillRect(sx, sy, 28, 8);
+                ctx.fillStyle = '#C08040';
+                ctx.fillRect(sx + 2, sy + 1, 24, 3);
+
+                // 金色锁扣（闪烁）
+                ctx.fillStyle = `hsl(${45 + Math.sin(this.glowPhase) * 15}, 100%, 60%)`;
+                ctx.fillRect(sx + 10, sy + 4, 8, 8);
+                ctx.fillStyle = '#FFD700';
+                ctx.fillRect(sx + 12, sy + 6, 4, 4);
+
+                ctx.shadowBlur = 0;
+
+                // 顶部问号提示（跳动）
+                ctx.font = 'bold 14px "Courier New"';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'bottom';
+                ctx.fillStyle = '#FFD700';
+                ctx.fillText('?', sx + 14, sy - 2);
+                ctx.textBaseline = 'alphabetic';
+            }
+        }
+
+        // TNT投射物数组
+        let tntProjectiles = [];
+
+        class TntProjectile {
+            constructor(x, y, vx) {
+                this.x = x;
+                this.y = y;
+                this.vx = vx;
+                this.vy = -8;
+                this.width = 14;
+                this.height = 14;
+                this.fuseTimer = 60; // 1秒后爆炸
+                this.exploded = false;
+            }
+
+            update() {
+                if (this.exploded) return true;
+                this.fuseTimer--;
+                this.vy += 0.5; // 重力
+                this.x += this.vx;
+                this.y += this.vy;
+                // 落地检测
+                const tileX = Math.floor((this.x + 7) / TILE_SIZE);
+                const tileY = Math.floor((this.y + 14) / TILE_SIZE);
+                if (tileY >= 0 && tileY < MAP_HEIGHT && tileX >= 0 && tileX < MAP_WIDTH) {
+                    if (map[tileY][tileX] !== BLOCKS.AIR) {
+                        this.vy = 0;
+                        this.vx = 0;
+                    }
+                }
+                if (this.fuseTimer <= 0) {
+                    this.explode();
+                    return true;
+                }
+                return false;
+            }
+
+            explode() {
+                this.exploded = true;
+                const radius = 64;
+                const cx = this.x + 7, cy = this.y + 7;
+                playSound('tnt');
+                // 爆炸粒子
+                for (let i = 0; i < 20; i++) {
+                    const angle = (i / 20) * Math.PI * 2;
+                    particles.push({ x: cx, y: cy, vx: Math.cos(angle) * 6, vy: Math.sin(angle) * 6 - 2, life: 40, color: '#FF6600', size: 6 });
+                }
+                // 伤害范围内敌人
+                enemies.forEach(e => {
+                    const dx = (e.x + e.width/2) - cx;
+                    const dy = (e.y + e.height/2) - cy;
+                    if (Math.sqrt(dx*dx + dy*dy) < radius) {
+                        e.fuseTime = 0;
+                        e.explodeDefused && e.explodeDefused();
+                        score += 150;
+                    }
+                });
+                // 伤害Boss
+                if (boss && !boss.dead) {
+                    const dx = (boss.x + boss.width/2) - cx;
+                    const dy = (boss.y + boss.height/2) - cy;
+                    if (Math.sqrt(dx*dx + dy*dy) < radius) {
+                        boss.takeDamage(5);
+                    }
+                }
+            }
+
+            draw() {
+                const sx = this.x - camera.x;
+                const sy = this.y;
+                if (sx < -50 || sx > canvas.width + 50) return;
+                // TNT方块
+                ctx.fillStyle = '#CC0000';
+                ctx.fillRect(sx, sy, 14, 14);
+                ctx.fillStyle = '#FFFFFF';
+                ctx.fillRect(sx + 2, sy + 2, 10, 4);
+                ctx.fillRect(sx + 2, sy + 8, 10, 4);
+                ctx.fillStyle = '#CC0000';
+                ctx.fillRect(sx + 4, sy + 2, 6, 4);
+                ctx.fillRect(sx + 4, sy + 8, 6, 4);
+                // 导火索（闪烁）
+                if (Math.floor(this.fuseTimer / 5) % 2 === 0) {
+                    ctx.fillStyle = '#FFD700';
+                    ctx.fillRect(sx + 6, sy - 4, 2, 5);
+                }
+            }
+        }
+
+        // 终点旗帜
+        let endFlag = null;
+
+        class EndFlag {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.flagWave = 0;
+                this.reached = false;
+            }
+            
+            update() {
+                this.flagWave += 0.1;
+                
+                if (!this.reached) {
+                    const px = player.x;
+                    const py = player.y;
+                    // 碰撞检测：走到旗杆旁边触发
+                    if (px < this.x + 30 &&
+                        px + player.width > this.x - 30 &&
+                        py < this.y + 132 &&
+                        py + player.height > this.y + 94) {
+                        this.reached = true;
+                        gameWin();
+                    }
+                }
+            }
+            
+            draw() {
+                const px = this.x - camera.x;
+                const py = this.y;
+                
+                if (px < -100 || px > canvas.width + 100) return;
+                
+                // 旗杆 - 黑曜石风格
+                ctx.fillStyle = '#1a0a2e';
+                ctx.fillRect(px + 16, py, 8, 128);
+                
+                // 旗杆高光
+                ctx.fillStyle = '#2a1a3e';
+                ctx.fillRect(px + 18, py, 3, 128);
+                
+                // 旗帜 - 末影龙紫色
+                const waveOffset = Math.sin(this.flagWave) * 3;
+                ctx.fillStyle = this.reached ? '#FFD700' : '#7B2D8E';
+                ctx.beginPath();
+                ctx.moveTo(px + 24, py + 10);
+                ctx.lineTo(px + 60 + waveOffset, py + 25);
+                ctx.lineTo(px + 24, py + 50);
+                ctx.closePath();
+                ctx.fill();
+                
+                // 旗帜图案 - 末影之眼
+                ctx.fillStyle = this.reached ? '#FFF' : '#501060';
+                ctx.beginPath();
+                ctx.arc(px + 38 + waveOffset/2, py + 30, 6, 0, Math.PI * 2);
+                ctx.fill();
+                
+                // 旗帜边框发光
+                ctx.strokeStyle = this.reached ? 'rgba(255, 215, 0, 0.8)' : 'rgba(123, 45, 142, 0.5)';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(px + 24, py + 10);
+                ctx.lineTo(px + 60 + waveOffset, py + 25);
+                ctx.lineTo(px + 24, py + 50);
+                ctx.closePath();
+                ctx.stroke();
+                
+                // 底座 - 基岩
+                ctx.fillStyle = '#1a1a1a';
+                ctx.fillRect(px + 8, py + 120, 24, 8);
+            }
+        }
+        
+        // 游戏过关 - 加载下一关
+        function gameWin() {
+            saveGame(); // 过关自动存档
+            playSound('win');
+            const nextLevel = currentLevel + 1;
+            if (nextLevel < LEVELS.length) {
+                // 进入过渡动画，然后加载下一关
+                inTransition = true;
+                transitionTimer = 60; // 1秒过渡
+            } else {
+                // 全部通关
+                gameRunning = false;
+                setTimeout(() => {
+                    alert(`🎊 恭喜通关所有关卡！\n最终得分: ${score}\n剩余生命: ${lives}\n\n你击败了末影龙，拯救了世界！`);
+                    location.reload();
+                }, 500);
+            }
+        }
+        
+        // 加载关卡
+        function loadLevel(levelIndex) {
+            currentLevel = levelIndex;
+            const level = LEVELS[levelIndex];
+            
+            // 重置游戏元素
+            map.length = 0;
+            enemies = [];
+            coins = [];
+            arrows = [];
+            arrowPacks = [];
+            weaponChests = [];
+            tntProjectiles = [];
+            treasureChests = [];
+            chestsFoundThisLevel = 0;
+            skeletonArrows = [];
+            blazeFireballs = [];
+            witchPotions = [];
+            particles = [];
+            boss = null;
+            
+            // 生成新关卡地形
+            generateTerrain();
+            spawnEnemies();
+            spawnCoins();
+            
+            // 旗帜位置
+            endFlag = new EndFlag(level.endFlagX, level.endFlagY * TILE_SIZE);
+            
+            // Boss关
+            if (level.hasBoss) {
+                boss = new EnderDragon();
+            }
+            
+            // 重置玩家位置
+            player.x = 100;
+            player.y = (level.groundLevel - 2) * TILE_SIZE - player.height;
+            player.vx = 0;
+            player.vy = 0;
+            player.invincible = 60;
+            player.crossbowCharge = 0;
+            camera.x = 0;
+            
+            // 开局修正玩家位置
+            const startTileX = Math.floor(player.x / TILE_SIZE);
+            for (let checkY = 0; checkY < MAP_HEIGHT; checkY++) {
+                if (map[checkY][startTileX] !== BLOCKS.AIR && map[checkY][startTileX] !== BLOCKS.WATER) {
+                    player.y = checkY * TILE_SIZE - player.height;
+                    player.onGround = true;
+                    break;
+                }
+            }
+            
+            // 旗子脚下放个平台确保玩家能站上去
+            const flagTileX = Math.floor(level.endFlagX / TILE_SIZE);
+            const flagTileY = level.groundLevel - 2; // 放在地面表面高度
+            if (flagTileX >= 0 && flagTileX + 2 < MAP_WIDTH && flagTileY < MAP_HEIGHT) {
+                map[flagTileY][flagTileX] = BLOCKS.BRICK;
+                map[flagTileY][flagTileX + 1] = BLOCKS.BRICK;
+                map[flagTileY][flagTileX + 2] = BLOCKS.BRICK;
+                // 清除旗杆位置上方的挡路方块
+                for (let y = level.endFlagY; y < flagTileY; y++) {
+                    if (map[y][flagTileX] !== BLOCKS.AIR) map[y][flagTileX] = BLOCKS.AIR;
+                    if (map[y][flagTileX + 1] !== BLOCKS.AIR) map[y][flagTileX + 1] = BLOCKS.AIR;
+                    if (map[y][flagTileX + 2] !== BLOCKS.AIR) map[y][flagTileX + 2] = BLOCKS.AIR;
+                }
+            }
+        }
+        
+        // ===== 存档/读档 =====
+        const SAVE_KEY = 'minecraft_mario_save';
+
+        // 武器拾取逻辑（2槽交换）
+        function pickupWeapon(weaponId) {
+            if (player.weapons.length < 2) {
+                player.weapons.push(weaponId);
+            } else {
+                // 当前武器掉落，新武器装入当前槽
+                const dropped = player.weapons[player.currentWeapon];
+                player.weapons[player.currentWeapon] = weaponId;
+                // 在玩家位置生成掉落武器箱
+                weaponChests.push(new WeaponChest(player.x, player.y, dropped));
+            }
+        }
+
+        function saveGame() {
+            try {
+                const data = {
+                    version: 1,
+                    timestamp: Date.now(),
+                    currentLevel: currentLevel,
+                    score: score,
+                    gems: gems,
+                    lives: lives,
+                    playerArrows: player.arrows,
+                    playerWeapons: player.weapons,
+                    playerCurrentWeapon: player.currentWeapon,
+                    playerHasShield: player.hasShield,
+                    playerHasDiamondPickaxe: player.hasDiamondPickaxe,
+                    playerTntCount: player.tntCount,
+                    playerX: player.x,
+                    playerY: player.y
+                };
+                localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+                showNotification('💾 已保存', 60);
+            } catch (e) {
+                console.error('保存失败:', e);
+            }
+        }
+        
+        function loadGame() {
+            try {
+                const raw = localStorage.getItem(SAVE_KEY);
+                if (!raw) {
+                    showNotification('⚠️ 没有存档', 60);
+                    return false;
+                }
+                const data = JSON.parse(raw);
+                
+                // 恢复持久状态
+                score = data.score || 0;
+                gems = data.gems || 0;
+                lives = data.lives || 3;
+                player.arrows = data.playerArrows || 15;
+                player.weapons = data.playerWeapons || ['pickaxe', 'bow'];
+                player.currentWeapon = data.playerCurrentWeapon || 0;
+                player.hasShield = data.playerHasShield || false;
+                player.hasDiamondPickaxe = data.playerHasDiamondPickaxe || false;
+                player.tntCount = data.playerTntCount || 0;
+                
+                // 加载关卡
+                const levelIdx = data.currentLevel || 0;
+                loadLevel(levelIdx);
+                
+                // 恢复玩家位置（loadLevel会重置位置，需要覆盖）
+                if (data.playerX != null && data.playerY != null) {
+                    player.x = data.playerX;
+                    player.y = data.playerY;
+                    player.vx = 0;
+                    player.vy = 0;
+                }
+                
+                showNotification('📂 读档成功', 90);
+                return true;
+            } catch (e) {
+                console.error('读档失败:', e);
+                showNotification('⚠️ 读档失败', 60);
+                return false;
+            }
+        }
+        
+        function showNotification(text, duration) {
+            notification.text = text;
+            notification.timer = duration;
+            notification.maxTimer = duration;
+        }
+        
+        // 输入状态
+        const keys = {};
+        window.addEventListener('keydown', e => {
+            keys[e.code] = true;
+            if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+                e.preventDefault();
+            }
+            // 存档读档
+            if (e.code === 'F5' && gameRunning) {
+                e.preventDefault();
+                saveGame();
+            }
+            if (e.code === 'F9' && gameRunning) {
+                e.preventDefault();
+                loadGame();
+            }
+        });
+        window.addEventListener('keyup', e => keys[e.code] = false);
+        
+        // 鼠标点击攻击
+        let mouseClicked = false;
+        let mouseDown = false;
+        canvas.addEventListener('mousedown', e => {
+            if (!shopOpen && gameRunning) {
+                mouseClicked = true;
+                mouseDown = true;
+            }
+        });
+        canvas.addEventListener('mouseup', () => {
+            mouseClicked = false;
+            mouseDown = false;
+        });
+        // 阻止右键菜单
+        canvas.addEventListener('contextmenu', e => e.preventDefault());
+        
+        // 方块颜色 - 我的世界风格
+        const COLORS = {
+            grass_top: '#5D9B3B',
+            grass_side: '#8B5A2B',
+            dirt: '#8B5A2B',
+            stone: '#808080',
+            wood: '#A0522D',
+            leaves: '#228B22',
+            sand: '#F4D03F',
+            water: '#4169E1',
+            cloud: '#FFFFFF',
+            brick: '#B22222',
+            bedrock: '#1a1a1a',
+            gold: '#FFD700',
+            netherrack: '#8B2500',
+            endstone: '#F5F5DC'
+        };
+        
+        // 方块类型
+        const BLOCKS = {
+            AIR: 0,
+            GRASS: 1,
+            DIRT: 2,
+            STONE: 3,
+            WOOD: 4,
+            LEAVES: 5,
+            SAND: 6,
+            WATER: 7,
+            BRICK: 8,
+            BEDROCK: 9,
+            GOLD: 10,
+            NETHERRACK: 11,
+            ENDSTONE: 12
+        };
+        
+        // 地图数据
+        let MAP_WIDTH = 150;
+        let MAP_HEIGHT = 25;
+        const map = [];
+        
+        // 生成地形 - 根据当前关卡
+        function generateTerrain() {
+            const level = LEVELS[currentLevel];
+            
+            // 根据关卡参数调整画布常量
+            MAP_WIDTH = level.mapWidth;
+            MAP_HEIGHT = level.mapHeight;
+            
+            // 初始化空地图
+            for (let y = 0; y < MAP_HEIGHT; y++) {
+                map[y] = new Array(MAP_WIDTH).fill(BLOCKS.AIR);
+            }
+            
+            // 基岩
+            for (let x = 0; x < MAP_WIDTH; x++) {
+                map[MAP_HEIGHT - 1][x] = BLOCKS.BEDROCK;
+            }
+            
+            const baseGroundLevel = level.groundLevel;
+            const type = level.terrainType;
+            
+            if (type === 'plains') {
+                generatePlainsTerrain(baseGroundLevel);
+            } else if (type === 'cave') {
+                generateCaveTerrain(baseGroundLevel);
+            } else if (type === 'nether') {
+                generateNetherTerrain(baseGroundLevel);
+            } else if (type === 'end') {
+                generateEndTerrain(baseGroundLevel);
+            }
+        }
+        
+        // 草原地形
+        function generatePlainsTerrain(ground) {
+            for (let x = 0; x < MAP_WIDTH; x++) {
+                // 从基岩到地面填充石头
+                for (let y = MAP_HEIGHT - 2; y >= ground; y--) {
+                    map[y][x] = BLOCKS.STONE;
+                }
+                map[ground][x] = BLOCKS.DIRT;
+                map[ground - 1][x] = BLOCKS.DIRT;
+                map[ground - 2][x] = BLOCKS.GRASS;
+            }
+            // 树木
+            [15, 25, 40, 48, 120, 130, 140].forEach(tx => {
+                if (tx < MAP_WIDTH) generateTree(tx, ground - 3);
+            });
+            // 浮空平台
+            for (let x = 30; x < 38; x++) if (x < MAP_WIDTH) map[10][x] = BLOCKS.GRASS;
+            for (let x = 50; x < 56; x++) if (x < MAP_WIDTH) map[8][x] = BLOCKS.BRICK;
+            for (let x = 70; x < 78; x++) if (x < MAP_WIDTH) map[11][x] = BLOCKS.GRASS;
+            for (let x = 118; x < 125; x++) if (x < MAP_WIDTH) map[12][x] = BLOCKS.SAND;
+            // 隐藏宝石 - 用镐挖开获得宝石
+            if (28 < MAP_WIDTH) map[9][28] = BLOCKS.GOLD;
+            if (55 < MAP_WIDTH) map[7][55] = BLOCKS.GOLD;
+            if (95 < MAP_WIDTH) map[9][95] = BLOCKS.GOLD;
+        }
+        
+        // 矿洞地形
+        function generateCaveTerrain(ground) {
+            for (let x = 0; x < MAP_WIDTH; x++) {
+                // 地面
+                for (let y = MAP_HEIGHT - 2; y >= ground; y--) {
+                    map[y][x] = BLOCKS.STONE;
+                }
+                map[ground][x] = BLOCKS.DIRT;
+                map[ground - 1][x] = BLOCKS.DIRT;
+                map[ground - 2][x] = BLOCKS.GRASS;
+                
+                // 矿洞顶棚
+                const caveHeight = ground - 10 + Math.floor(Math.sin(x * 0.1) * 2);
+                for (let y = 2; y < caveHeight; y++) {
+                    map[y][x] = BLOCKS.STONE;
+                }
+                map[caveHeight][x] = BLOCKS.STONE;
+            }
+            // 矿洞内灯光效果 - 金块和红石块
+            [20, 45, 70, 95, 120].forEach(x => {
+                if (x < MAP_WIDTH) map[ground - 7][x] = BLOCKS.GOLD;
+            });
+            // 内部平台
+            for (let x = 45; x < 52; x++) if (x < MAP_WIDTH) map[6][x] = BLOCKS.BRICK;
+            for (let x = 90; x < 98; x++) if (x < MAP_WIDTH) map[7][x] = BLOCKS.DIRT;
+            for (let x = 130; x < 136; x++) if (x < MAP_WIDTH) map[5][x] = BLOCKS.STONE;
+            // 隐藏黄金
+            [25, 55, 110, 140].forEach(x => {
+                if (x < MAP_WIDTH) map[(ground - 6 + Math.floor(Math.sin(x * 0.2) * 2))][x] = BLOCKS.GOLD;
+            });
+        }
+        
+        // 地狱地形
+        function generateNetherTerrain(ground) {
+            for (let x = 0; x < MAP_WIDTH; x++) {
+                const groundWithVar = ground + Math.floor(Math.sin(x * 0.06) * 1);
+                for (let y = MAP_HEIGHT - 2; y >= groundWithVar; y--) {
+                    // 地狱岩 + 熔岩
+                    map[y][x] = (Math.random() < 0.3 && y > groundWithVar + 3) ? BLOCKS.WATER : BLOCKS.NETHERRACK;
+                }
+                map[groundWithVar][x] = BLOCKS.NETHERRACK;
+                map[groundWithVar - 1][x] = BLOCKS.NETHERRACK;
+                map[groundWithVar - 2][x] = BLOCKS.NETHERRACK;
+            }
+            // 地狱堡垒 - 砖块浮空平台
+            for (let x = 35; x < 45; x++) if (x < MAP_WIDTH) map[8][x] = BLOCKS.BRICK;
+            for (let x = 65; x < 72; x++) if (x < MAP_WIDTH) map[6][x] = BLOCKS.BRICK;
+            for (let x = 95; x < 105; x++) if (x < MAP_WIDTH) map[9][x] = BLOCKS.BRICK;
+            for (let x = 120; x < 130; x++) if (x < MAP_WIDTH) map[7][x] = BLOCKS.BRICK;
+            
+            // 地狱堡垒支柱
+            [35, 44].forEach(x => {
+                if (x < MAP_WIDTH) for (let y = 8; y <= ground - 1; y++) map[y][x] = BLOCKS.BRICK;
+            });
+            // 下界金矿
+            [30, 58, 100, 135].forEach(x => {
+                if (x < MAP_WIDTH) map[ground - 5][x] = BLOCKS.GOLD;
+            });
+        }
+        
+        // 末地地形
+        function generateEndTerrain(ground) {
+            for (let x = 0; x < MAP_WIDTH; x++) {
+                for (let y = MAP_HEIGHT - 2; y >= ground; y--) {
+                    // 只在地面以下3格以深才随机挖空，保证地面表面完整
+                    map[y][x] = (y < ground - 2 && Math.random() < 0.1) ? BLOCKS.AIR : BLOCKS.ENDSTONE;
+                }
+                map[ground][x] = BLOCKS.ENDSTONE;
+                map[ground - 1][x] = BLOCKS.ENDSTONE;
+                map[ground - 2][x] = BLOCKS.ENDSTONE;
+            }
+            // 末影浮空岛
+            [40, 80, 120, 160].forEach(center => {
+                if (center < MAP_WIDTH) {
+                    for (let dx = -3; dx <= 3; dx++) {
+                        const tx = center + dx;
+                        if (tx >= 0 && tx < MAP_WIDTH) map[9][tx] = BLOCKS.ENDSTONE;
+                    }
+                }
+            });
+            // 末地紫晶
+            [25, 65, 110, 150].forEach(x => {
+                if (x < MAP_WIDTH) map[ground - 4][x] = BLOCKS.GOLD;
+            });
+        }
+        
+        // 生成树木
+        function generateTree(x, groundY) {
+            // 树干 (4格高)
+            for (let y = groundY - 4; y < groundY; y++) {
+                if (y >= 0) {
+                    map[y][x] = BLOCKS.WOOD;
+                }
+            }
+            
+            // 树叶 (3x3)
+            for (let dy = -2; dy <= 0; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    const ly = groundY - 5 + dy;
+                    const lx = x + dx;
+                    if (ly >= 0 && lx >= 0 && lx < MAP_WIDTH) {
+                        if (map[ly][lx] === BLOCKS.AIR) {
+                            map[ly][lx] = BLOCKS.LEAVES;
+                        }
+                    }
+                }
+            }
+            // 树叶顶部
+            if (groundY - 6 >= 0) {
+                map[groundY - 6][x] = BLOCKS.LEAVES;
+            }
+        }
+        
+        // 绘制方块
+        function drawBlock(type, x, y) {
+            const screenX = x * TILE_SIZE - camera.x;
+            const screenY = y * TILE_SIZE;
+            
+            if (screenX < -TILE_SIZE || screenX > canvas.width) return;
+            
+            switch(type) {
+                case BLOCKS.GRASS: // 草地
+                    ctx.fillStyle = COLORS.grass_side;
+                    ctx.fillRect(screenX, screenY, TILE_SIZE, TILE_SIZE);
+                    ctx.fillStyle = COLORS.grass_top;
+                    ctx.fillRect(screenX, screenY, TILE_SIZE, 8);
+                    ctx.fillStyle = '#4A8A2B';
+                    for (let i = 0; i < 5; i++) {
+                        ctx.fillRect(screenX + (i * 6) % 28, screenY + 2 + (i * 3) % 4, 2, 2);
+                    }
+                    break;
+                case BLOCKS.DIRT: // 泥土
+                    ctx.fillStyle = COLORS.dirt;
+                    ctx.fillRect(screenX, screenY, TILE_SIZE, TILE_SIZE);
+                    ctx.fillStyle = '#6B4423';
+                    for (let i = 0; i < 8; i++) {
+                        ctx.fillRect(screenX + (i * 4) % 28, screenY + (i * 5) % 28, 3, 3);
+                    }
+                    break;
+                case BLOCKS.STONE: // 石头
+                    ctx.fillStyle = COLORS.stone;
+                    ctx.fillRect(screenX, screenY, TILE_SIZE, TILE_SIZE);
+                    ctx.fillStyle = '#696969';
+                    for (let i = 0; i < 6; i++) {
+                        ctx.fillRect(screenX + (i * 5) % 26, screenY + (i * 6) % 26, 4, 4);
+                    }
+                    break;
+                case BLOCKS.WOOD: // 木头
+                    ctx.fillStyle = COLORS.wood;
+                    ctx.fillRect(screenX, screenY, TILE_SIZE, TILE_SIZE);
+                    ctx.fillStyle = '#8B4513';
+                    ctx.fillRect(screenX + 4, screenY, 4, TILE_SIZE);
+                    ctx.fillRect(screenX + 20, screenY, 4, TILE_SIZE);
+                    ctx.fillStyle = '#D2691E';
+                    ctx.fillRect(screenX + 10, screenY + 4, 12, 4);
+                    break;
+                case BLOCKS.LEAVES: // 树叶
+                    ctx.fillStyle = COLORS.leaves;
+                    ctx.fillRect(screenX, screenY, TILE_SIZE, TILE_SIZE);
+                    ctx.fillStyle = '#32CD32';
+                    for (let i = 0; i < 12; i++) {
+                        ctx.fillRect(screenX + (i * 3) % 28, screenY + (i * 4) % 28, 3, 3);
+                    }
+                    ctx.fillStyle = '#006400';
+                    for (let i = 0; i < 6; i++) {
+                        ctx.fillRect(screenX + 4 + (i * 5) % 24, screenY + 4 + (i * 6) % 24, 2, 2);
+                    }
+                    break;
+                case BLOCKS.SAND: // 沙子
+                    ctx.fillStyle = COLORS.sand;
+                    ctx.fillRect(screenX, screenY, TILE_SIZE, TILE_SIZE);
+                    ctx.fillStyle = '#DAA520';
+                    for (let i = 0; i < 15; i++) {
+                        ctx.fillRect(screenX + (i * 2) % 30, screenY + (i * 3) % 30, 2, 2);
+                    }
+                    break;
+                case BLOCKS.WATER: // 水
+                    ctx.fillStyle = COLORS.water;
+                    ctx.globalAlpha = 0.7;
+                    ctx.fillRect(screenX, screenY, TILE_SIZE, TILE_SIZE);
+                    ctx.globalAlpha = 0.5;
+                    ctx.fillStyle = '#6495ED';
+                    ctx.fillRect(screenX, screenY + 8, TILE_SIZE, 4);
+                    ctx.fillRect(screenX, screenY + 20, TILE_SIZE, 4);
+                    ctx.globalAlpha = 1;
+                    break;
+                case BLOCKS.BRICK: // 砖块
+                    ctx.fillStyle = COLORS.brick;
+                    ctx.fillRect(screenX, screenY, TILE_SIZE, TILE_SIZE);
+                    ctx.strokeStyle = '#8B0000';
+                    ctx.lineWidth = 2;
+                    ctx.strokeRect(screenX, screenY, TILE_SIZE, TILE_SIZE);
+                    ctx.beginPath();
+                    ctx.moveTo(screenX, screenY + 16);
+                    ctx.lineTo(screenX + TILE_SIZE, screenY + 16);
+                    ctx.moveTo(screenX + 16, screenY);
+                    ctx.lineTo(screenX + 16, screenY + 16);
+                    ctx.moveTo(screenX + 8, screenY + 16);
+                    ctx.lineTo(screenX + 8, screenY + TILE_SIZE);
+                    ctx.moveTo(screenX + 24, screenY + 16);
+                    ctx.lineTo(screenX + 24, screenY + TILE_SIZE);
+                    ctx.stroke();
+                    break;
+                case BLOCKS.GOLD: // 金块 - 矿洞装饰
+                    ctx.fillStyle = COLORS.gold;
+                    ctx.fillRect(screenX, screenY, TILE_SIZE, TILE_SIZE);
+                    ctx.fillStyle = '#DAA520';
+                    ctx.fillRect(screenX + 4, screenY + 4, 24, 24);
+                    ctx.fillStyle = '#B8860B';
+                    ctx.fillRect(screenX + 8, screenY + 8, 16, 16);
+                    ctx.fillStyle = '#FFF8DC';
+                    ctx.fillRect(screenX + 6, screenY + 6, 4, 4);
+                    ctx.fillRect(screenX + 22, screenY + 22, 4, 4);
+                    break;
+                case BLOCKS.NETHERRACK: // 地狱岩
+                    ctx.fillStyle = COLORS.netherrack;
+                    ctx.fillRect(screenX, screenY, TILE_SIZE, TILE_SIZE);
+                    ctx.fillStyle = '#A03000';
+                    for (let i = 0; i < 10; i++) {
+                        ctx.fillRect(screenX + (i * 5) % 26, screenY + (i * 4) % 28, 6, 6);
+                    }
+                    ctx.fillStyle = '#6B1A00';
+                    for (let i = 0; i < 5; i++) {
+                        ctx.fillRect(screenX + 4 + (i * 7) % 24, screenY + 4 + (i * 6) % 24, 3, 3);
+                    }
+                    break;
+                case BLOCKS.ENDSTONE: // 末地石
+                    ctx.fillStyle = COLORS.endstone;
+                    ctx.fillRect(screenX, screenY, TILE_SIZE, TILE_SIZE);
+                    ctx.fillStyle = '#E8E0D0';
+                    for (let i = 0; i < 12; i++) {
+                        ctx.fillRect(screenX + (i * 4) % 28, screenY + (i * 5) % 28, 5, 5);
+                    }
+                    ctx.fillStyle = '#D0C8B0';
+                    ctx.strokeStyle = '#C0B8A0';
+                    ctx.lineWidth = 1;
+                    ctx.strokeRect(screenX + 2, screenY + 2, 28, 28);
+                    break;
+                case BLOCKS.BEDROCK: // 基岩
+                    ctx.fillStyle = COLORS.bedrock;
+                    ctx.fillRect(screenX, screenY, TILE_SIZE, TILE_SIZE);
+                    ctx.fillStyle = '#2a2a2a';
+                    for (let i = 0; i < 10; i++) {
+                        ctx.fillRect(screenX + (i * 3) % 28, screenY + (i * 4) % 28, 5, 5);
+                    }
+                    break;
+            }
+            
+            if (type !== BLOCKS.WATER && type !== BLOCKS.AIR) {
+                ctx.strokeStyle = 'rgba(0,0,0,0.2)';
+                ctx.strokeRect(screenX, screenY, TILE_SIZE, TILE_SIZE);
+            }
+        }
+        
+        // 绘制玩家 (史蒂夫)
+        function drawPlayer() {
+            const px = player.x - camera.x;
+            const py = player.y;
+            
+            ctx.save();
+            if (player.facing < 0) {
+                ctx.translate(px + player.width, py);
+                ctx.scale(-1, 1);
+                ctx.translate(-px, -py);
+            }
+            
+            // 身体 - 蓝色上衣
+            ctx.fillStyle = '#0000CD';
+            ctx.fillRect(px + 6, py + 12, 16, 16);
+            
+            // 头 - 肤色
+            ctx.fillStyle = '#F5C5A0';
+            ctx.fillRect(px + 6, py, 16, 14);
+            
+            // 头发 - 棕色
+            ctx.fillStyle = '#8B4513';
+            ctx.fillRect(px + 6, py, 16, 6);
+            ctx.fillRect(px + 4, py + 2, 2, 6);
+            
+            // 眼睛
+            ctx.fillStyle = '#000';
+            ctx.fillRect(px + 10, py + 8, 2, 2);
+            ctx.fillRect(px + 16, py + 8, 2, 2);
+            
+            // 裤子 - 蓝色
+            ctx.fillStyle = '#00008B';
+            ctx.fillRect(px + 6, py + 26, 6, 6);
+            ctx.fillRect(px + 16, py + 26, 6, 6);
+            
+            // 手臂 (身体两侧)
+            ctx.fillStyle = '#F5C5A0';
+            ctx.fillRect(px + 2, py + 14, 4, 10);
+            ctx.fillRect(px + 22, py + 14, 4, 10);
+            
+            // ===== 武器显示 =====
+            const drawnWeapon = player.weapons[player.currentWeapon];
+            if (drawnWeapon === 'pickaxe') {
+                // 钻石镐
+                const pickaxeX = px + 24;
+                let pickaxeY = py + 12;
+                let pickaxeRotation = 0;
+
+                if (player.attacking) {
+                    const swingProgress = player.attackFrame / 15;
+                    pickaxeRotation = Math.sin(swingProgress * Math.PI) * 1.2;
+                    pickaxeY = py + 8 + Math.sin(swingProgress * Math.PI) * 8;
+                }
+
+                ctx.save();
+                ctx.translate(pickaxeX + 4, pickaxeY + 8);
+                ctx.rotate(pickaxeRotation);
+                ctx.translate(-(pickaxeX + 4), -(pickaxeY + 8));
+
+                ctx.fillStyle = '#A0522D';
+                ctx.fillRect(pickaxeX, pickaxeY + 6, 4, 18);
+                ctx.fillStyle = '#8B4513';
+                ctx.fillRect(pickaxeX + 1, pickaxeY + 7, 2, 16);
+
+                ctx.fillStyle = '#50E3FF';
+                ctx.fillRect(pickaxeX - 8, pickaxeY - 2, 20, 6);
+                ctx.fillStyle = '#90F0FF';
+                ctx.fillRect(pickaxeX - 8, pickaxeY - 2, 4, 3);
+                ctx.fillRect(pickaxeX + 8, pickaxeY - 2, 4, 3);
+                ctx.fillStyle = '#40C0D0';
+                ctx.fillRect(pickaxeX - 2, pickaxeY + 2, 8, 4);
+                ctx.fillStyle = '#FFFFFF';
+                ctx.fillRect(pickaxeX - 6, pickaxeY, 2, 2);
+                ctx.fillRect(pickaxeX + 6, pickaxeY, 2, 2);
+
+                ctx.restore();
+            } else if (drawnWeapon === 'bow' || drawnWeapon === 'crossbow') {
+                // ===== 弓/弩 =====
+                const bowX = px + 22;
+                const bowY = py + 10;
+                let bowPull = 0;
+
+                if (player.attacking && player.attackFrame < 8) {
+                    bowPull = (player.attackFrame / 8) * 4;
+                }
+                // 弩蓄力时弓弦拉开
+                if (drawnWeapon === 'crossbow' && player.crossbowCharge > 0) {
+                    bowPull = (player.crossbowCharge / 20) * 6;
+                }
+
+                ctx.strokeStyle = drawnWeapon === 'crossbow' ? '#555' : '#8B4513';
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.moveTo(bowX, bowY);
+                ctx.quadraticCurveTo(bowX + 16 - bowPull, bowY - 14, bowX, bowY - 18);
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.moveTo(bowX, bowY);
+                ctx.quadraticCurveTo(bowX + 16 - bowPull, bowY + 14, bowX, bowY + 18);
+                ctx.stroke();
+
+                ctx.strokeStyle = '#D2B48C';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.moveTo(bowX, bowY - 18);
+                ctx.lineTo(bowX + 10 - bowPull, bowY);
+                ctx.lineTo(bowX, bowY + 18);
+                ctx.stroke();
+
+                if (!player.attacking) {
+                    ctx.fillStyle = '#A0522D';
+                    ctx.fillRect(bowX + 2, bowY - 1, 14, 2);
+                    ctx.fillStyle = '#808080';
+                    ctx.beginPath();
+                    ctx.moveTo(bowX + 16, bowY - 3);
+                    ctx.lineTo(bowX + 18, bowY);
+                    ctx.lineTo(bowX + 16, bowY + 3);
+                    ctx.closePath();
+                    ctx.fill();
+                }
+            } else if (drawnWeapon === 'sword') {
+                // ===== 剑 =====
+                const swordX = px + 24;
+                let swordY = py + 10;
+                let swordRot = 0;
+                if (player.attacking) {
+                    const sp = player.attackFrame / 10;
+                    swordRot = Math.sin(sp * Math.PI) * 1.5;
+                    swordY = py + 6 + Math.sin(sp * Math.PI) * 6;
+                }
+                ctx.save();
+                ctx.translate(swordX + 2, swordY + 10);
+                ctx.rotate(swordRot);
+                ctx.translate(-(swordX + 2), -(swordY + 10));
+                // 剑柄
+                ctx.fillStyle = '#8B4513';
+                ctx.fillRect(swordX, swordY + 14, 4, 8);
+                // 护手
+                ctx.fillStyle = '#888';
+                ctx.fillRect(swordX - 4, swordY + 12, 12, 3);
+                // 剑身
+                ctx.fillStyle = '#C0C0C0';
+                ctx.fillRect(swordX + 1, swordY - 4, 2, 18);
+                ctx.fillStyle = '#FFFFFF';
+                ctx.fillRect(swordX + 1, swordY - 4, 1, 10);
+                // 剑尖
+                ctx.fillStyle = '#C0C0C0';
+                ctx.fillRect(swordX + 1, swordY - 8, 2, 4);
+                ctx.restore();
+            } else if (drawnWeapon === 'axe') {
+                // ===== 斧 =====
+                const axeX = px + 24;
+                let axeY = py + 10;
+                let axeRot = 0;
+                if (player.attacking) {
+                    const sp = player.attackFrame / 15;
+                    axeRot = Math.sin(sp * Math.PI) * 1.8;
+                    axeY = py + 6 + Math.sin(sp * Math.PI) * 10;
+                }
+                ctx.save();
+                ctx.translate(axeX + 2, axeY + 12);
+                ctx.rotate(axeRot);
+                ctx.translate(-(axeX + 2), -(axeY + 12));
+                // 斧柄
+                ctx.fillStyle = '#A0522D';
+                ctx.fillRect(axeX + 1, axeY + 4, 3, 20);
+                // 斧头
+                ctx.fillStyle = '#888';
+                ctx.fillRect(axeX - 6, axeY - 6, 14, 12);
+                ctx.fillStyle = '#AAA';
+                ctx.fillRect(axeX - 6, axeY - 6, 6, 5);
+                ctx.fillStyle = '#666';
+                ctx.fillRect(axeX + 4, axeY - 2, 4, 8);
+                ctx.restore();
+            }
+            
+            ctx.restore();
+        }
+        
+        // 绘制背景 (云朵)
+        function drawBackground() {
+            ctx.fillStyle = 'rgba(255,255,255,0.9)';
+            const clouds = [
+                {x: 100, y: 50, w: 80, h: 30},
+                {x: 400, y: 80, w: 100, h: 35},
+                {x: 700, y: 40, w: 70, h: 25},
+                {x: 1000, y: 70, w: 90, h: 32}
+            ];
+            
+            clouds.forEach(cloud => {
+                const cx = cloud.x - camera.x * 0.3;
+                ctx.beginPath();
+                ctx.ellipse(cx, cloud.y, cloud.w/2, cloud.h/2, 0, 0, Math.PI * 2);
+                ctx.fill();
+            });
+        }
+        
+        // 游戏循环
+        function gameLoop() {
+            if (!gameRunning) return;
+            
+            update();
+            render();
+            
+            requestAnimationFrame(gameLoop);
+        }
+        
+        // 更新游戏逻辑
+        function update() {
+            // ==== 商店模式 ====
+            if (shopOpen) {
+                // 导航 - 上下键
+                if (keys['ArrowUp'] || keys['KeyW']) {
+                    shopSelected = (shopSelected - 1 + SHOP_ITEMS.length) % SHOP_ITEMS.length;
+                    keys['ArrowUp'] = false; keys['KeyW'] = false;
+                }
+                if (keys['ArrowDown'] || keys['KeyS']) {
+                    shopSelected = (shopSelected + 1) % SHOP_ITEMS.length;
+                    keys['ArrowDown'] = false; keys['KeyS'] = false;
+                }
+                // E键关闭商店
+                if (keys['KeyE']) {
+                    shopOpen = false;
+                    keys['KeyE'] = false;
+                }
+                // 购买 - X或回车
+                if ((keys['KeyX'] || keys['Enter']) && player.attackCooldown <= 0) {
+                    const item = SHOP_ITEMS[shopSelected];
+                    if (gems >= item.cost) {
+                        // 检查是否已拥有
+                        let canBuy = true;
+                        if (item.name.includes('钻石镐') && player.hasDiamondPickaxe) { canBuy = false; shopMessage = '已拥有钻石镐！'; }
+                        if (item.name.includes('护盾') && player.hasShield) { canBuy = false; shopMessage = '已拥有护盾！'; }
+                        if (canBuy) {
+                            gems -= item.cost;
+                            item.action();
+                            shopMessage = '✅ 购买成功！';
+                        }
+                    } else {
+                        shopMessage = '💎 宝石不足！';
+                    }
+                    shopMessageTimer = 90;
+                    player.attackCooldown = 20;
+                    keys['KeyX'] = false; keys['Enter'] = false;
+                }
+                
+                // 消息计时
+                if (shopMessageTimer > 0) shopMessageTimer--;
+                return; // 商店模式下跳过所有游戏逻辑
+            }
+            
+            // E键打开商店
+            if (keys['KeyE']) {
+                shopOpen = true;
+                shopSelected = 0;
+                keys['KeyE'] = false;
+                return;
+            }
+            
+            // 无敌时间递减
+            if (player.invincible > 0) player.invincible--;
+            
+            // 玩家输入
+            player.vx = 0;
+            const currentSpeed = player.speedBoost > 0 ? MOVE_SPEED * 1.5 : player.speedBoost < 0 ? MOVE_SPEED * 0.5 : MOVE_SPEED;
+            if (keys['ArrowLeft'] || keys['KeyA']) {
+                player.vx = -currentSpeed;
+                player.facing = -1;
+            }
+            if (keys['ArrowRight'] || keys['KeyD']) {
+                player.vx = currentSpeed;
+                player.facing = 1;
+            }
+            if ((keys['Space'] || keys['ArrowUp'] || keys['KeyW']) && player.onGround) {
+                player.vy = JUMP_FORCE;
+                player.onGround = false;
+                playSound('jump');
+            }
+            
+            // 攻击 - 鼠标点击或X键
+            const currentWeaponId = player.weapons[player.currentWeapon];
+
+            // 弩蓄力逻辑（按住X）
+            if (currentWeaponId === 'crossbow') {
+                if (keys['KeyX'] || mouseDown) {
+                    if (player.attackCooldown <= 0) {
+                        player.crossbowCharge++;
+                        if (player.crossbowCharge >= 20) {
+                            // 蓄力完成，发射
+                            player.crossbowCharge = 0;
+                            player.attacking = true;
+                            player.attackFrame = 0;
+                            player.attackCooldown = 60;
+                            const arrowX = player.x + (player.facing > 0 ? player.width : 0);
+                            const arrowY = player.y + 14;
+                            arrows.push(new Arrow(arrowX, arrowY, player.facing * 1.5)); // 弩箭速度更快
+                            // 弩箭伤害3（通过Arrow构造函数扩展）
+                            const bolt = arrows[arrows.length - 1];
+                            bolt.damage = 3;
+                        }
+                    }
+                } else {
+                    player.crossbowCharge = 0;
+                }
+            }
+
+            if ((keys['KeyX'] || mouseClicked) && player.attackCooldown <= 0) {
+                mouseClicked = false;
+                playSound('attack');
+                if (currentWeaponId === 'pickaxe') {
+                    // ===== 镐 - 近战攻击 =====
+                    player.attacking = true;
+                    player.attackFrame = 0;
+                    player.attackCooldown = 20; // 镐更快
+                    
+                    const attackRange = 60; // 范围加大
+                    const baseDamage = player.hasDiamondPickaxe ? (player.attackBoost > 0 ? 8 : 6) : (player.attackBoost > 0 ? 4 : 2);
+                    
+                    // 镐的特殊效果：击退
+                    const knockbackForce = 12;
+                    
+                    enemies.forEach(enemy => {
+                        if (!enemy.isExploding) {
+                            const dx = (enemy.x + enemy.width/2) - (player.x + player.width/2);
+                            const dy = (enemy.y + enemy.height/2) - (player.y + player.height/2);
+                            const dist = Math.sqrt(dx*dx + dy*dy);
+                            if (dist < attackRange && ((player.facing > 0 && dx > 0) || (player.facing < 0 && dx < 0))) {
+                                // 镐击退敌人（保证安全距离）
+                                enemy.x += player.facing > 0 ? knockbackForce : -knockbackForce;
+                                enemy.vx = 0;
+                                // 镐击杀不会爆炸（安全拆弹）
+                                if (enemy.takeDamage) { enemy.takeDamage(baseDamage); }
+                                else { enemy.fuseTime = 0; enemy.explodeDefused(); }
+                                score += 150;
+                                playSound('enemy');
+                            }
+                        }
+                    });
+                    
+                    // 镐的特殊效果：挖矿 - 破坏金块获得额外宝石
+                    const mineX = player.facing > 0
+                        ? Math.floor((player.x + player.width + 12) / TILE_SIZE)
+                        : Math.floor((player.x - 12) / TILE_SIZE);
+                    const mineY = Math.floor((player.y + player.height / 2) / TILE_SIZE);
+                    if (mineX >= 0 && mineX < MAP_WIDTH && mineY >= 0 && mineY < MAP_HEIGHT) {
+                        if (map[mineY][mineX] === BLOCKS.GOLD) {
+                            map[mineY][mineX] = BLOCKS.AIR;
+                            gems += 3;
+                            // 30%概率掉落TNT
+                            if (Math.random() < 0.3 && player.tntCount < 5) {
+                                player.tntCount++;
+                                showNotification('💣 获得TNT!', 60);
+                            }
+                            // 粒子效果
+                            for (let i = 0; i < 12; i++) {
+                                particles.push({
+                                    x: mineX * TILE_SIZE + TILE_SIZE/2,
+                                    y: mineY * TILE_SIZE + TILE_SIZE/2,
+                                    vx: (Math.random() - 0.5) * 8,
+                                    vy: (Math.random() - 0.5) * 8 - 4,
+                                    life: 30 + Math.random() * 20,
+                                    color: '#FFD700',
+                                    size: 4 + Math.random() * 4
+                                });
+                            }
+                        }
+                    }
+                    
+                    // 近战攻击Boss
+                    if (boss && !boss.dead) {
+                        const dx = (boss.x + boss.width/2) - (player.x + player.width/2);
+                        const dy = (boss.y + boss.height/2) - (player.y + player.height/2);
+                        const dist = Math.sqrt(dx*dx + dy*dy);
+                        if (dist < attackRange + 20) {
+                            boss.takeDamage(baseDamage);
+                        }
+                    }
+                } else if (currentWeaponId === 'bow' && player.arrows > 0) {
+                    // ===== 弓 - 远程射击 =====
+                    player.attacking = true;
+                    player.attackFrame = 0;
+                    player.attackCooldown = 30;
+                    player.arrows--;
+                    const arrowX = player.x + (player.facing > 0 ? player.width : 0);
+                    const arrowY = player.y + 14;
+                    arrows.push(new Arrow(arrowX, arrowY, player.facing));
+                } else if (currentWeaponId === 'sword') {
+                    // ===== 剑 - 快速近战 =====
+                    player.attacking = true;
+                    player.attackFrame = 0;
+                    player.attackCooldown = 10;
+                    const swordDamage = player.attackBoost > 0 ? 4 : 2;
+                    const swordRange = 50;
+                    enemies.forEach(enemy => {
+                        if (!enemy.isExploding) {
+                            const dx = (enemy.x + enemy.width/2) - (player.x + player.width/2);
+                            const dy = (enemy.y + enemy.height/2) - (player.y + player.height/2);
+                            if (Math.sqrt(dx*dx + dy*dy) < swordRange &&
+                                ((player.facing > 0 && dx > 0) || (player.facing < 0 && dx < 0))) {
+                                if (enemy.takeDamage) { enemy.takeDamage(swordDamage); }
+                                else { enemy.fuseTime = 0; enemy.explodeDefused && enemy.explodeDefused(); }
+                                score += 150;
+                            }
+                        }
+                    });
+                    if (boss && !boss.dead) {
+                        const dx = (boss.x + boss.width/2) - (player.x + player.width/2);
+                        const dy = (boss.y + boss.height/2) - (player.y + player.height/2);
+                        if (Math.sqrt(dx*dx + dy*dy) < swordRange + 20) boss.takeDamage(swordDamage);
+                    }
+                } else if (currentWeaponId === 'axe') {
+                    // ===== 斧 - 高伤害近战 =====
+                    player.attacking = true;
+                    player.attackFrame = 0;
+                    player.attackCooldown = 40;
+                    const axeDamage = player.attackBoost > 0 ? 12 : 6;
+                    const axeRange = 55;
+                    const axeKnockback = 20;
+                    enemies.forEach(enemy => {
+                        if (!enemy.isExploding) {
+                            const dx = (enemy.x + enemy.width/2) - (player.x + player.width/2);
+                            const dy = (enemy.y + enemy.height/2) - (player.y + player.height/2);
+                            if (Math.sqrt(dx*dx + dy*dy) < axeRange &&
+                                ((player.facing > 0 && dx > 0) || (player.facing < 0 && dx < 0))) {
+                                enemy.x += player.facing > 0 ? axeKnockback : -axeKnockback;
+                                enemy.vx = 0;
+                                if (enemy.takeDamage) { enemy.takeDamage(axeDamage); }
+                                else { enemy.fuseTime = 0; enemy.explodeDefused && enemy.explodeDefused(); }
+                                score += 200;
+                            }
+                        }
+                    });
+                    if (boss && !boss.dead) {
+                        const dx = (boss.x + boss.width/2) - (player.x + player.width/2);
+                        const dy = (boss.y + boss.height/2) - (player.y + player.height/2);
+                        if (Math.sqrt(dx*dx + dy*dy) < axeRange + 20) boss.takeDamage(axeDamage);
+                    }
+                }
+            }
+
+            // Z键独立投掷TNT（不占武器槽）
+            if (keys['KeyZ'] && player.tntCount > 0 && player.attackCooldown <= 0) {
+                keys['KeyZ'] = false;
+                player.tntCount--;
+                player.attackCooldown = 45;
+                const tntVx = player.facing > 0 ? 6 : -6;
+                tntProjectiles.push(new TntProjectile(player.x + player.width/2, player.y, tntVx));
+            }
+            
+            // 武器切换 - 按 Q 或 C 键
+            if (keys['KeyQ'] || keys['KeyC']) {
+                if (player.attackCooldown <= 0) { // 用冷却防抖
+                    player.currentWeapon = (player.currentWeapon + 1) % player.weapons.length;
+                    player.attackCooldown = 10; // 切刀冷却短
+                    keys['KeyQ'] = false;
+                    keys['KeyC'] = false;
+                }
+            }
+            
+            // J键快速切换 - 切到另一个武器
+            if (keys['KeyJ'] && player.attackCooldown <= 0) {
+                // J键变成了切换武器
+                player.currentWeapon = (player.currentWeapon + 1) % player.weapons.length;
+                player.attackCooldown = 10;
+                keys['KeyJ'] = false;
+            }
+            
+            // 更新攻击冷却
+            if (player.attackCooldown > 0) player.attackCooldown--;
+            if (player.attacking) {
+                player.attackFrame++;
+                if (player.attackFrame > 15) {
+                    player.attacking = false;
+                }
+            }
+            
+            // 应用重力
+            player.vy += GRAVITY;
+            if (player.vy > 8) player.vy = 8; // 进一步限制下落速度
+            
+            // ===== 分步移动确保碰撞检测准确 =====
+            // 水平分多步移动
+            const steps = Math.max(1, Math.ceil(Math.abs(player.vx) / 4));
+            for (let i = 0; i < steps; i++) {
+                player.x += player.vx / steps;
+                checkHorizontalCollision();
+            }
+            
+            // 垂直分多步移动
+            const vSteps = Math.max(1, Math.ceil(Math.abs(player.vy) / 2));
+            for (let i = 0; i < vSteps; i++) {
+                player.y += player.vy / vSteps;
+                checkVerticalCollision();
+            }
+            
+            // ===== 额外的安全检查 - 射线向下探测 =====
+            if (!player.onGround && player.vy >= 0) {
+                const rayLength = 4;
+                outer: for (let offset = 0; offset <= rayLength; offset += 1) {
+                    const checkY = player.y + player.height + offset;
+                    const tileY = Math.floor(checkY / TILE_SIZE);
+                    for (const checkX of [player.x + 4, player.x + player.width - 4]) {
+                        const tileX = Math.floor(checkX / TILE_SIZE);
+                        if (tileY >= 0 && tileY < MAP_HEIGHT && tileX >= 0 && tileX < MAP_WIDTH) {
+                            const block = map[tileY][tileX];
+                            if (block !== BLOCKS.AIR && block !== BLOCKS.WATER) {
+                                player.y = tileY * TILE_SIZE - player.height;
+                                player.vy = 0;
+                                player.onGround = true;
+                                break outer;
+                            }
+                        }
+                    }
+                }
+            }
+            
+            // ===== 最后防线 - 多点检测，所有支撑点都是空气才认为悬空 =====
+            if (player.onGround) {
+                const groundCheck = Math.floor((player.y + player.height + 1) / TILE_SIZE);
+                const leftX  = Math.floor((player.x + 2) / TILE_SIZE);
+                const midX   = Math.floor((player.x + player.width / 2) / TILE_SIZE);
+                const rightX = Math.floor((player.x + player.width - 2) / TILE_SIZE);
+                let hasSupport = false;
+                for (const cx of [leftX, midX, rightX]) {
+                    if (groundCheck >= 0 && groundCheck < MAP_HEIGHT && cx >= 0 && cx < MAP_WIDTH) {
+                        const b = map[groundCheck][cx];
+                        if (b !== BLOCKS.AIR && b !== BLOCKS.WATER) { hasSupport = true; break; }
+                    }
+                }
+                if (!hasSupport) player.onGround = false;
+            }
+            
+            // 相机跟随玩家
+            const targetCameraX = player.x - canvas.width / 2 + player.width / 2;
+            camera.x += (targetCameraX - camera.x) * 0.1;
+            camera.x = Math.max(0, Math.min(camera.x, MAP_WIDTH * TILE_SIZE - canvas.width));
+            
+            // 掉出屏幕底部或飞出顶部立即触发死亡
+            if (player.y > canvas.height || player.y < -200) {
+                playerDie();
+            }
+            
+            // 更新敌人
+            enemies = enemies.filter(enemy => {
+                const shouldRemove = enemy.update();
+                // 检查玩家与敌人碰撞
+                if (!shouldRemove && !enemy.isExploding) {
+                    checkEnemyCollision(enemy);
+                }
+                return !shouldRemove;
+            });
+            
+            // 更新金币
+            coins = coins.filter(coin => !coin.update());
+            
+            // 更新箭袋拾取物
+            arrowPacks = arrowPacks.filter(pack => !pack.update());
+
+            // 更新武器箱
+            weaponChests = weaponChests.filter(c => !c.update());
+
+            // 更新藏宝箱
+            treasureChests = treasureChests.filter(c => !c.update());
+
+            // 更新TNT投射物
+            tntProjectiles = tntProjectiles.filter(t => !t.update());
+            arrows = arrows.filter(arrow => arrow.update());
+            skeletonArrows = skeletonArrows.filter(a => a.update());
+            blazeFireballs = blazeFireballs.filter(f => f.update());
+            witchPotions = witchPotions.filter(p => p.update());
+            
+            // 更新Buff计时
+            if (player.speedBoost > 0) player.speedBoost--;
+            if (player.speedBoost < 0) player.speedBoost++;
+            if (player.attackBoost > 0) player.attackBoost--;
+            
+            // 更新终点旗帜
+            if (endFlag) endFlag.update();
+
+            // 彩虹跑步轨迹
+            if (player.onGround && Math.abs(player.vx) > 1) {
+                const rainbowColors = ['#FF4444','#FF8800','#FFFF00','#44FF44','#4488FF','#AA44FF'];
+                const c = rainbowColors[Math.floor(Date.now() / 80) % rainbowColors.length];
+                particles.push({
+                    x: player.x + player.width / 2 + (Math.random() - 0.5) * 8,
+                    y: player.y + player.height - 4,
+                    vx: (Math.random() - 0.5) * 1.5,
+                    vy: -Math.random() * 2 - 0.5,
+                    life: 22, color: c, size: 5, rainbow: true
+                });
+            }
+
+            // 跳跃星星粒子（起跳瞬间）
+            if ((keys['Space'] || keys['ArrowUp'] || keys['KeyW']) && player.onGround) {
+                for (let i = 0; i < 8; i++) {
+                    const angle = (i / 8) * Math.PI * 2;
+                    particles.push({
+                        x: player.x + player.width / 2,
+                        y: player.y + player.height,
+                        vx: Math.cos(angle) * 3,
+                        vy: Math.sin(angle) * 3 - 2,
+                        life: 18, color: '#FFD700', size: 4, star: true
+                    });
+                }
+            }
+            
+            // 更新Boss
+            if (boss && boss.dead) {
+                const done = boss.update();
+                if (done) boss = null;
+            } else if (boss && !boss.dead) {
+                boss.update();
+            }
+            
+            // 更新粒子
+            particles = particles.filter(p => {
+                p.x += p.vx;
+                p.y += p.vy;
+                p.vy += 0.2;
+                p.life--;
+                return p.life > 0;
+            });
+            
+            // 关卡过渡动画
+            if (inTransition) {
+                transitionTimer--;
+                if (transitionTimer <= 0) {
+                    inTransition = false;
+                    loadLevel(currentLevel + 1);
+                }
+            }
+            
+            // 更新UI显示
+            updateUI();
+        }
+        
+        // 敌人碰撞检测
+        function checkEnemyCollision(enemy) {
+            const px = player.x;
+            const py = player.y;
+            const ex = enemy.x;
+            const ey = enemy.y;
+            
+            // AABB碰撞检测
+            if (px < ex + enemy.width &&
+                px + player.width > ex &&
+                py < ey + enemy.height &&
+                py + player.height > ey) {
+                
+                // 从上方踩踏敌人
+                if (player.vy > 0 && py + player.height - 10 < ey + enemy.height / 2) {
+                    // 踩踏成功
+                    enemy.explode();
+                    player.vy = -8; // 弹跳
+                    score += 100;
+                    playSound('enemy');
+                    
+                } else if (player.invincible <= 0) {
+                    // 被敌人碰到（女巫只减速不扣血）
+                    if (!(enemy instanceof Witch)) {
+                        playerDie();
+                    }
+                }
+            }
+        }
+        
+        // 渲染
+        function render() {
+            // 清空画布 - 根据地形设置背景色
+            const terrainType = LEVELS[currentLevel].terrainType;
+            const bgColors = {
+                plains: '#87CEEB',
+                cave: '#1a1a2e',
+                nether: '#2a0a0a',
+                end: '#0a0a2e'
+            };
+            ctx.fillStyle = bgColors[terrainType] || '#87CEEB';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            // 绘制背景（只有地面关卡有云朵）
+            if (terrainType === 'plains') {
+                drawBackground();
+            }
+            
+            // 绘制地图
+            for (let y = 0; y < MAP_HEIGHT; y++) {
+                for (let x = 0; x < MAP_WIDTH; x++) {
+                    if (map[y][x] !== BLOCKS.AIR) {
+                        drawBlock(map[y][x], x, y);
+                    }
+                }
+            }
+            
+            // 绘制敌人
+            enemies.forEach(enemy => enemy.draw());
+            
+            // 绘制金币
+            coins.forEach(coin => coin.draw());
+            
+            // 绘制终点旗帜
+            if (endFlag) endFlag.draw();
+            
+            // 绘制箭袋拾取物
+            arrowPacks.forEach(pack => pack.draw());
+
+            // 绘制武器箱
+            weaponChests.forEach(c => c.draw());
+
+            // 绘制藏宝箱
+            treasureChests.forEach(c => c.draw());
+
+            // 绘制TNT投射物
+            tntProjectiles.forEach(t => t.draw());
+            arrows.forEach(arrow => arrow.draw());
+            skeletonArrows.forEach(a => a.draw());
+            blazeFireballs.forEach(f => f.draw());
+            witchPotions.forEach(p => p.draw());
+            
+            // 绘制Boss
+            if (boss) boss.draw();
+            
+            // 绘制粒子
+            particles.forEach(p => {
+                const sx = p.x - camera.x;
+                const alpha = Math.max(0, p.rainbow ? p.life / 22 : p.star ? p.life / 18 : p.life / 30);
+                ctx.globalAlpha = alpha;
+                ctx.fillStyle = p.color || '#FFD700';
+                if (p.rainbow) {
+                    ctx.beginPath();
+                    ctx.arc(sx, p.y, p.size / 2, 0, Math.PI * 2);
+                    ctx.fill();
+                } else if (p.star) {
+                    // 小星星：两个旋转的矩形
+                    ctx.save();
+                    ctx.translate(sx, p.y);
+                    ctx.rotate(Date.now() * 0.01);
+                    ctx.fillRect(-p.size/2, -p.size/2, p.size, p.size);
+                    ctx.rotate(Math.PI / 4);
+                    ctx.fillRect(-p.size/2, -p.size/2, p.size, p.size);
+                    ctx.restore();
+                } else {
+                    ctx.fillRect(sx - p.size/2, p.y - p.size/2, p.size, p.size);
+                }
+            });
+            ctx.globalAlpha = 1;
+            
+            // 绘制玩家（带无敌闪烁效果）
+            if (player.invincible <= 0 || Math.floor(player.invincible / 3) % 2 === 0) {
+                drawPlayer();
+            }
+
+            // 顶部信息栏 + 底部 HUD + 通知（始终在最上层）
+            drawTopInfo();
+            drawHUD();
+            drawNotification();
+
+            // ==== 商店界面 ====
+            if (shopOpen) {
+                // 遮罩
+                ctx.fillStyle = 'rgba(0,0,0,0.75)';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                
+                // 商店面板
+                const panelW = 500, panelH = 440;
+                const panelX = (canvas.width - panelW) / 2;
+                const panelY = (canvas.height - panelH) / 2 - 20;
+                
+                ctx.fillStyle = '#1D1D1D';
+                ctx.fillRect(panelX, panelY, panelW, panelH);
+                // 像素边框（亮/暗双层）
+                ctx.fillStyle = '#888';
+                ctx.fillRect(panelX, panelY, panelW, 3);
+                ctx.fillRect(panelX, panelY, 3, panelH);
+                ctx.fillStyle = '#333';
+                ctx.fillRect(panelX + panelW - 3, panelY, 3, panelH);
+                ctx.fillRect(panelX, panelY + panelH - 3, panelW, 3);
+                ctx.fillStyle = '#555';
+                ctx.fillRect(panelX + 3, panelY + 3, panelW - 6, panelH - 6);
+                // 标题背景条
+                ctx.fillStyle = '#2D1B00';
+                ctx.fillRect(panelX + 3, panelY + 3, panelW - 6, 44);
+
+                // 标题
+                ctx.font = 'bold 22px "Courier New", monospace';
+                ctx.textAlign = 'center';
+                ctx.fillStyle = '#000';
+                ctx.fillText('🏪 商人小店', canvas.width/2 + 1, panelY + 33);
+                ctx.fillStyle = '#FFAA00';
+                ctx.fillText('🏪 商人小店', canvas.width/2, panelY + 32);
+
+                // 宝石数量
+                ctx.font = 'bold 14px "Courier New"';
+                ctx.fillStyle = '#000';
+                ctx.fillText(`💎 ${gems}`, canvas.width/2 + 121, panelY + 33);
+                ctx.fillStyle = '#55FF55';
+                ctx.fillText(`💎 ${gems}`, canvas.width/2 + 120, panelY + 32);
+
+                // 分隔线
+                ctx.fillStyle = '#777';
+                ctx.fillRect(panelX + 20, panelY + 50, panelW - 40, 1);
+                ctx.fillStyle = '#333';
+                ctx.fillRect(panelX + 20, panelY + 51, panelW - 40, 1);
+                
+                // 商品列表
+                const startY = panelY + 80;
+                const itemH = 50;
+                SHOP_ITEMS.forEach((item, i) => {
+                    const iy = startY + i * (itemH + 6);
+                    const isSelected = i === shopSelected;
+                    
+                    // 背景
+                    if (isSelected) {
+                        ctx.fillStyle = 'rgba(255, 215, 0, 0.15)';
+                        ctx.fillRect(panelX + 15, iy - 4, panelW - 30, itemH);
+                        ctx.fillStyle = '#FFFF55';
+                        ctx.fillRect(panelX + 15, iy - 4, panelW - 30, 2);
+                        ctx.fillRect(panelX + 15, iy - 4, 2, itemH);
+                        ctx.fillStyle = '#AAAA00';
+                        ctx.fillRect(panelX + panelW - 15 - 2, iy - 4, 2, itemH);
+                        ctx.fillRect(panelX + 15, iy - 4 + itemH - 2, panelW - 30, 2);
+                    }
+                    
+                    ctx.textAlign = 'left';
+                    ctx.font = 'bold 18px monospace';
+                    ctx.fillStyle = '#FFF';
+                    ctx.fillText(item.name, panelX + 30, iy + 20);
+                    
+                    ctx.font = '14px monospace';
+                    ctx.fillStyle = '#AAA';
+                    ctx.fillText(item.desc, panelX + 200, iy + 20);
+                    
+                    // 价格
+                    const isOwned = (item.name.includes('钻石镐') && player.hasDiamondPickaxe) ||
+                                    (item.name.includes('护盾') && player.hasShield);
+                    if (isOwned) {
+                        ctx.fillStyle = '#55FF55';
+                        ctx.textAlign = 'right';
+                        ctx.font = 'bold 16px monospace';
+                        ctx.fillText('已拥有 ✓', panelX + panelW - 40, iy + 20);
+                    } else {
+                        const canAfford = gems >= item.cost;
+                        ctx.fillStyle = canAfford ? '#FFD700' : '#FF4444';
+                        ctx.textAlign = 'right';
+                        ctx.font = 'bold 16px monospace';
+                        ctx.fillText(`💎 ${item.cost}`, panelX + panelW - 40, iy + 20);
+                    }
+                    
+                    // 购买提示在选中项上
+                    if (isSelected && !isOwned) {
+                        ctx.fillStyle = 'rgba(255,215,0,0.6)';
+                        ctx.textAlign = 'center';
+                        ctx.font = '12px monospace';
+                        ctx.fillText('按 X 或 回车 购买', canvas.width/2, iy + itemH + 2);
+                    }
+                });
+                
+                // 底部操作提示
+                ctx.fillStyle = '#888';
+                ctx.textAlign = 'center';
+                ctx.font = '14px monospace';
+                ctx.fillText('↑↓ 选择 | X/回车 购买 | E 关闭', canvas.width/2, panelY + panelH - 15);
+                
+                // 消息提示
+                if (shopMessageTimer > 0) {
+                    ctx.fillStyle = shopMessage.includes('✅') ? '#55FF55' : '#FF5555';
+                    ctx.textAlign = 'center';
+                    ctx.font = 'bold 16px monospace';
+                    ctx.fillText(shopMessage, canvas.width/2, panelY + panelH - 42);
+                }
+                
+                return; // 商店模式不渲染过渡画面
+            }
+            
+            // 关卡过渡画面
+            if (inTransition) {
+                const alpha = Math.min(0.92, (60 - transitionTimer) / 30 + transitionTimer / 60 * 0.8);
+                ctx.fillStyle = `rgba(0,0,0,${alpha})`;
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                if (transitionTimer < 45) {
+                    ctx.font = 'bold 40px "Courier New", monospace';
+                    ctx.textAlign = 'center';
+                    ctx.fillStyle = '#000';
+                    for (const [ox,oy] of [[-2,0],[2,0],[0,-2],[0,2]]) {
+                        ctx.fillText(`第 ${currentLevel + 1} 关 通过!`, canvas.width/2 + ox, canvas.height/2 - 20 + oy);
+                    }
+                    ctx.fillStyle = '#FFD700';
+                    ctx.fillText(`第 ${currentLevel + 1} 关 通过!`, canvas.width/2, canvas.height/2 - 20);
+
+                    ctx.font = 'bold 20px "Courier New"';
+                    ctx.fillStyle = '#000';
+                    ctx.fillText(`得分: ${score}`, canvas.width/2 + 1, canvas.height/2 + 21);
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.fillText(`得分: ${score}`, canvas.width/2, canvas.height/2 + 20);
+
+                    if (transitionTimer < 20 && currentLevel + 1 < LEVELS.length) {
+                        ctx.font = '14px "Courier New"';
+                        ctx.fillStyle = '#AAAAAA';
+                        ctx.fillText(`即将进入: ${LEVELS[currentLevel + 1].name}`, canvas.width/2, canvas.height/2 + 50);
+                    }
+                }
+            }
+        }
+        
+        // 圆角矩形辅助
+        function roundRect(ctx, x, y, w, h, r) {
+            ctx.beginPath();
+            ctx.moveTo(x + r, y);
+            ctx.lineTo(x + w - r, y);
+            ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+            ctx.lineTo(x + w, y + h - r);
+            ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+            ctx.lineTo(x + r, y + h);
+            ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+            ctx.lineTo(x, y + r);
+            ctx.quadraticCurveTo(x, y, x + r, y);
+            ctx.closePath();
+        }
+
+        // ===== 像素风 UI 绘制函数 =====
+
+        // 顶部信息栏
+        function drawTopInfo() {
+            const levelName = (boss && !boss.dead ? '⚠️ ' : '') + LEVELS[currentLevel].name;
+            const arrowText = player.arrows === 0 ? '箭: 0 !' : `箭: ${player.arrows}`;
+            const line = `分数: ${score}    第${currentLevel + 1}关 ${levelName}    ${arrowText}`;
+
+            ctx.font = 'bold 13px "Courier New", monospace';
+            const textW = ctx.measureText(line).width;
+
+            ctx.fillStyle = 'rgba(0,0,0,0.45)';
+            ctx.fillRect(6, 6, textW + 16, 22);
+
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+            ctx.fillStyle = '#000';
+            for (const [ox, oy] of [[-1,0],[1,0],[0,-1],[0,1]]) {
+                ctx.fillText(line, 14 + ox, 11 + oy);
+            }
+            ctx.fillStyle = player.arrows === 0 ? '#FF5555' : '#FFFFFF';
+            ctx.fillText(line, 14, 11);
+            ctx.textBaseline = 'alphabetic';
+        }
+
+        // 像素心形（8行×10列，每像素2px）
+        function drawPixelHeart(x, y, filled) {
+            const c  = filled ? '#FF0000' : '#3D0000';
+            const hi = filled ? '#FF6666' : '#5A0000';
+            const shape = [
+                [0,1,1,0,0,0,1,1,0,0],
+                [1,1,1,1,0,1,1,1,1,0],
+                [1,1,1,1,1,1,1,1,1,0],
+                [1,1,1,1,1,1,1,1,1,0],
+                [0,1,1,1,1,1,1,1,0,0],
+                [0,0,1,1,1,1,1,0,0,0],
+                [0,0,0,1,1,1,0,0,0,0],
+                [0,0,0,0,1,0,0,0,0,0],
+            ];
+            shape.forEach((row, ry) => {
+                row.forEach((px, rx) => {
+                    if (!px) return;
+                    ctx.fillStyle = (rx <= 1 && ry <= 1) ? hi : c;
+                    ctx.fillRect(x + rx * 2, y + ry * 2, 2, 2);
+                });
+            });
+        }
+
+        // 像素盾牌（7行×8列，每像素2px）
+        function drawPixelShield(x, y) {
+            const c  = '#4488FF';
+            const hi = '#88BBFF';
+            const shape = [
+                [0,1,1,1,1,1,1,0],
+                [1,1,1,1,1,1,1,1],
+                [1,1,1,1,1,1,1,1],
+                [1,1,1,1,1,1,1,1],
+                [0,1,1,1,1,1,1,0],
+                [0,0,1,1,1,1,0,0],
+                [0,0,0,1,1,0,0,0],
+            ];
+            shape.forEach((row, ry) => {
+                row.forEach((px, rx) => {
+                    if (!px) return;
+                    ctx.fillStyle = (rx <= 1 && ry === 0) ? hi : c;
+                    ctx.fillRect(x + rx * 2, y + ry * 2, 2, 2);
+                });
+            });
+        }
+
+        // 底部 HUD
+        function drawHUD() {
+            const HUD_Y = canvas.height - 40;
+
+            // 石头纹理背景
+            ctx.fillStyle = '#3a3a3a';
+            ctx.fillRect(0, HUD_Y, canvas.width, 40);
+            ctx.fillStyle = '#444';
+            for (let px = 0; px < canvas.width; px += 4) {
+                for (let py = HUD_Y; py < canvas.height; py += 4) {
+                    if ((px + py) % 8 === 0) ctx.fillRect(px, py, 2, 2);
+                }
+            }
+            ctx.fillStyle = '#2a2a2a';
+            for (let px = 2; px < canvas.width; px += 8) {
+                for (let py = HUD_Y + 2; py < canvas.height; py += 8) {
+                    ctx.fillRect(px, py, 2, 2);
+                }
+            }
+            // 顶部分隔线
+            ctx.fillStyle = '#555';
+            ctx.fillRect(0, HUD_Y, canvas.width, 2);
+            ctx.fillStyle = '#222';
+            ctx.fillRect(0, HUD_Y + 2, canvas.width, 1);
+
+            // 左区：生命心形（最多显示5颗）
+            const heartY = HUD_Y + 10;
+            const displayLives = Math.min(lives, 5);
+            for (let i = 0; i < displayLives; i++) {
+                drawPixelHeart(12 + i * 24, heartY, true);
+            }
+            if (player.hasShield) {
+                drawPixelShield(12 + displayLives * 24 + 4, heartY - 2);
+            }
+
+            // 中区：武器快捷栏
+            const slotSize = 32;
+            const slotGap = 4;
+            const totalSlotW = player.weapons.length * (slotSize + slotGap) - slotGap;
+            const slotStartX = (canvas.width - totalSlotW) / 2;
+            const slotY = HUD_Y + 4;
+
+            player.weapons.forEach((weapon, i) => {
+                const sx = slotStartX + i * (slotSize + slotGap);
+                const isSelected = i === player.currentWeapon;
+
+                ctx.fillStyle = isSelected ? '#8B8B00' : '#1a1a1a';
+                ctx.fillRect(sx, slotY, slotSize, slotSize);
+
+                ctx.fillStyle = isSelected ? '#FFFF55' : '#555';
+                ctx.fillRect(sx, slotY, slotSize, 2);
+                ctx.fillRect(sx, slotY, 2, slotSize);
+                ctx.fillStyle = isSelected ? '#AAAA00' : '#222';
+                ctx.fillRect(sx + slotSize - 2, slotY, 2, slotSize);
+                ctx.fillRect(sx, slotY + slotSize - 2, slotSize, 2);
+
+                ctx.font = '18px serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                const weaponIcons = { pickaxe:'⛏️', bow:'🏹', sword:'⚔️', axe:'🪓', crossbow:'🏹', tnt:'💣' };
+                ctx.fillText(weaponIcons[weapon] || '?', sx + slotSize / 2, slotY + slotSize / 2);
+                ctx.textBaseline = 'alphabetic';
+
+                if (weapon === 'bow') {
+                    ctx.font = 'bold 9px "Courier New"';
+                    ctx.textAlign = 'right';
+                    ctx.fillStyle = player.arrows === 0 ? '#FF5555' : '#FFFFFF';
+                    ctx.fillText(player.arrows, sx + slotSize - 3, slotY + slotSize - 3);
+                }
+                // 弩：蓄力进度条
+                if (weapon === 'crossbow' && player.crossbowCharge > 0) {
+                    const chargeW = Math.floor((player.crossbowCharge / 20) * (slotSize - 4));
+                    ctx.fillStyle = '#333';
+                    ctx.fillRect(sx + 2, slotY + slotSize - 6, slotSize - 4, 4);
+                    ctx.fillStyle = '#FFFF00';
+                    ctx.fillRect(sx + 2, slotY + slotSize - 6, chargeW, 4);
+                }
+            });
+
+            // TNT独立图标（快捷栏右侧）
+            if (player.tntCount > 0) {
+                const tntX = slotStartX + player.weapons.length * (slotSize + slotGap) + 8;
+                const tntY = slotY + 4;
+                ctx.font = '14px serif';
+                ctx.textAlign = 'left';
+                ctx.textBaseline = 'top';
+                ctx.fillText('💣', tntX, tntY);
+                ctx.font = 'bold 9px "Courier New"';
+                ctx.fillStyle = '#FFFF55';
+                ctx.fillText(`×${player.tntCount}`, tntX + 16, tntY + 8);
+                ctx.textBaseline = 'alphabetic';
+            }
+
+            // 右区：宝石 + buff
+            const rightX = canvas.width - 120;
+            const rightY = HUD_Y + 12;
+            ctx.font = 'bold 13px "Courier New"';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+
+            ctx.fillStyle = '#000';
+            ctx.fillText(`💎 ${gems}`, rightX + 1, rightY + 1);
+            ctx.fillStyle = '#55FF55';
+            ctx.fillText(`💎 ${gems}`, rightX, rightY);
+
+            let buffX = rightX + 58;
+            if (player.speedBoost > 0)      { ctx.fillStyle = '#FFFF55'; ctx.fillText('⚡', buffX, rightY); buffX += 18; }
+            if (player.attackBoost > 0)     { ctx.fillStyle = '#FF5555'; ctx.fillText('⚔', buffX, rightY); buffX += 18; }
+            if (player.hasDiamondPickaxe)   { ctx.fillStyle = '#55FFFF'; ctx.fillText('💎', buffX, rightY); }
+
+            // 宝箱进度（右下角小图标）
+            const chestY = HUD_Y + 26;
+            ctx.font = '11px "Courier New"';
+            ctx.textBaseline = 'top';
+            for (let i = 0; i < CHESTS_PER_LEVEL; i++) {
+                const cx2 = rightX + i * 16;
+                ctx.fillStyle = i < chestsFoundThisLevel ? '#FFD700' : '#555';
+                ctx.fillRect(cx2, chestY, 12, 10);
+                ctx.fillStyle = i < chestsFoundThisLevel ? '#FFA500' : '#333';
+                ctx.fillRect(cx2 + 1, chestY, 10, 4);
+                if (i < chestsFoundThisLevel) {
+                    ctx.fillStyle = '#FFF';
+                    ctx.fillText('✓', cx2 + 2, chestY);
+                }
+            }
+
+            ctx.textBaseline = 'alphabetic';
+            ctx.textAlign = 'left';
+        }
+
+        // 存档/读档通知
+        function drawNotification() {
+            if (notification.timer <= 0) return;
+            notification.timer--;
+            const alpha = Math.min(1, notification.timer / 10);
+            const cx = canvas.width / 2;
+            const cy = canvas.height / 2 - 60;
+
+            ctx.font = 'bold 28px "Courier New", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = `rgba(0,0,0,${alpha})`;
+            for (const [ox,oy] of [[-2,0],[2,0],[0,-2],[0,2]]) {
+                ctx.fillText(notification.text, cx + ox, cy + oy);
+            }
+            ctx.fillStyle = `rgba(255,215,0,${alpha})`;
+            ctx.fillText(notification.text, cx, cy);
+            ctx.textAlign = 'left';
+        }
+
+
+        function checkHorizontalCollision() {
+            // 右侧碰撞检测
+            if (player.vx > 0) {
+                const rightCheckPoints = [
+                    {x: player.x + player.width, y: player.y + 4},
+                    {x: player.x + player.width, y: player.y + player.height / 2},
+                    {x: player.x + player.width, y: player.y + player.height - 4}
+                ];
+                
+                for (const point of rightCheckPoints) {
+                    const tileX = Math.floor(point.x / TILE_SIZE);
+                    const tileY = Math.floor(point.y / TILE_SIZE);
+                    
+                    if (tileY >= 0 && tileY < MAP_HEIGHT && tileX >= 0 && tileX < MAP_WIDTH) {
+                        const block = map[tileY][tileX];
+                        if (block !== BLOCKS.AIR && block !== BLOCKS.WATER) {
+                            player.x = tileX * TILE_SIZE - player.width;
+                            break;
+                        }
+                    }
+                }
+            }
+            
+            // 左侧碰撞检测
+            if (player.vx < 0) {
+                const leftCheckPoints = [
+                    {x: player.x, y: player.y + 4},
+                    {x: player.x, y: player.y + player.height / 2},
+                    {x: player.x, y: player.y + player.height - 4}
+                ];
+                
+                for (const point of leftCheckPoints) {
+                    const tileX = Math.floor(point.x / TILE_SIZE);
+                    const tileY = Math.floor(point.y / TILE_SIZE);
+                    
+                    if (tileY >= 0 && tileY < MAP_HEIGHT && tileX >= 0 && tileX < MAP_WIDTH) {
+                        const block = map[tileY][tileX];
+                        if (block !== BLOCKS.AIR && block !== BLOCKS.WATER) {
+                            player.x = (tileX + 1) * TILE_SIZE;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        
+        // 垂直碰撞检测 - 修复穿透问题
+        function checkVerticalCollision() {
+            player.onGround = false;
+            
+            // 检查玩家脚下的多个点
+            const checkPoints = [
+                {x: player.x + 2, y: player.y + player.height},
+                {x: player.x + player.width / 2, y: player.y + player.height},
+                {x: player.x + player.width - 2, y: player.y + player.height}
+            ];
+            
+            for (const point of checkPoints) {
+                const tileX = Math.floor(point.x / TILE_SIZE);
+                const tileY = Math.floor(point.y / TILE_SIZE);
+                
+                if (tileY >= 0 && tileY < MAP_HEIGHT && tileX >= 0 && tileX < MAP_WIDTH) {
+                    const block = map[tileY][tileX];
+                    if (block !== BLOCKS.AIR && block !== BLOCKS.WATER) {
+                        if (player.vy >= 0) {
+                            player.y = tileY * TILE_SIZE - player.height;
+                            player.vy = 0;
+                            player.onGround = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            
+            // 检查头顶碰撞
+            const topCheckPoints = [
+                {x: player.x + 2, y: player.y},
+                {x: player.x + player.width / 2, y: player.y},
+                {x: player.x + player.width - 2, y: player.y}
+            ];
+            
+            for (const point of topCheckPoints) {
+                const tileX = Math.floor(point.x / TILE_SIZE);
+                const tileY = Math.floor(point.y / TILE_SIZE);
+                
+                if (tileY >= 0 && tileY < MAP_HEIGHT && tileX >= 0 && tileX < MAP_WIDTH) {
+                    const block = map[tileY][tileX];
+                    if (block !== BLOCKS.AIR && block !== BLOCKS.WATER) {
+                        if (player.vy < 0) {
+                            player.y = (tileY + 1) * TILE_SIZE;
+                            player.vy = 0;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        
+        // 玩家死亡 - 原地复活
+        function playerDie() {
+            // 护盾保护
+            if (player.hasShield) {
+                player.hasShield = false;
+                player.invincible = 120; // 2秒无敌
+                player.vy = -8; // 弹飞效果
+                return; // 护盾挡一次不死
+            }
+            
+            lives--;
+            playSound('die');
+
+            if (lives <= 0) {
+                gameRunning = false;
+                alert('游戏结束！分数: ' + score + '\n\n点击确定重新开始');
+                location.reload();
+            } else {
+                // 原地复活 - 向上找到第一个安全位置
+                player.vx = 0;
+                player.vy = 0;
+                player.invincible = 180;
+                // 从当前位置向上扫描，找到不在实心块内的位置
+                const spawnTileX = Math.floor((player.x + player.width / 2) / TILE_SIZE);
+                let safeY = player.y - 32;
+                for (let scanY = Math.floor(player.y / TILE_SIZE); scanY >= 0; scanY--) {
+                    const headTile = map[scanY][spawnTileX];
+                    const bodyTile = map[scanY + 1] ? map[scanY + 1][spawnTileX] : BLOCKS.AIR;
+                    if ((headTile === BLOCKS.AIR || headTile === BLOCKS.WATER) &&
+                        (bodyTile === BLOCKS.AIR || bodyTile === BLOCKS.WATER)) {
+                        safeY = scanY * TILE_SIZE;
+                        break;
+                    }
+                }
+                player.y = safeY;
+            }
+        }
+        
+        // 更新UI显示（UI 已全部在 canvas 内绘制）
+        function updateUI() {}
+
+        // 初始化 - 加载第一关
+        loadLevel(0);
+
+        gameLoop();
+    </script>
+</body>
+</html>
