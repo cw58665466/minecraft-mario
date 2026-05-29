@@ -2036,15 +2036,9 @@
             player.crossbowCharge = 0;
             camera.x = 0;
             
-            // 开局修正玩家位置
-            const startTileX = Math.floor(player.x / TILE_SIZE);
-            for (let checkY = 0; checkY < MAP_HEIGHT; checkY++) {
-                if (map[checkY][startTileX] !== BLOCKS.AIR && map[checkY][startTileX] !== BLOCKS.WATER) {
-                    player.y = checkY * TILE_SIZE - player.height;
-                    player.onGround = true;
-                    break;
-                }
-            }
+            // 开局位置：直接放在地面表面（groundLevel-2 是 GRASS 层）
+            player.y = (level.groundLevel - 2) * TILE_SIZE - player.height;
+            player.onGround = true;
             
             // 旗子脚下放个平台确保玩家能站上去
             const flagTileX = Math.floor(level.endFlagX / TILE_SIZE);
